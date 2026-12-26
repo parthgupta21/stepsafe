@@ -20,6 +20,9 @@ spring:
   mvc.problemdetails.enabled: true
   jackson.deserialization.use-big-decimal-for-floats: true
 
+# Bounds how many requests can hold a body in memory at once.
+server.tomcat.threads.max: 32
+
 management:
   server.port: ${MANAGEMENT_PORT:8081}
   endpoints.web.exposure.include: health,prometheus

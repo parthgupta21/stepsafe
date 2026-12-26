@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: docker compose up -d --build api worker publisher
       - run: python3 proof/demo.py
+      - run: python3 proof/flood.py
       - run: python3 proof/chaos.py --minutes 30 | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - if: always()
