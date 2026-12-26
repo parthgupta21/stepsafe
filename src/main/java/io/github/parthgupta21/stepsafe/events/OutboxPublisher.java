@@ -20,6 +20,7 @@ class OutboxPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxPublisher.class);
     private static final int BATCH_SIZE = 500;
+    private static final int CLEANUP_BATCH = 5000;
     private static final long PUBLISHER_LOCK = 7_283_001;
 
     private final JdbcClient jdbc;
@@ -50,9 +51,17 @@ class OutboxPublisher {
 
     @Scheduled(fixedDelay = 3_600_000)
     void deleteOldEvents() {
-        jdbc.sql("DELETE FROM outbox_event WHERE published_at < now() - :age * interval '1 millisecond'")
-                .param("age", retention.toMillis())
-                .update();
+        int deleted;
+        do {
+            deleted = jdbc.sql("""
+                    DELETE FROM outbox_event WHERE id IN (
+                        SELECT id FROM outbox_event
+                        WHERE published_at < now() - :age * interval '1 millisecond' LIMIT :limit)
+                    """)
+                    .param("age", retention.toMillis())
+                    .param("limit", CLEANUP_BATCH)
+                    .update();
+        } while (deleted == CLEANUP_BATCH);
     }
 
     private boolean publishBatch() {

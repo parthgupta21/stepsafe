@@ -59,6 +59,19 @@ class ReplayTest extends IntegrationTest {
     }
 
     @Test
+    void mapsKeepTheirOrderAfterReplay() throws Exception {
+        awaitStatus(startRun("one-step-per-key", "\"x\""), "COMPLETED");
+    }
+
+    @Test
+    void errorInWorkflowCodeKeepsItsReason() throws Exception {
+        UUID run = startRun("broken-code", "\"x\"");
+
+        awaitStatus(run, "FAILED");
+        assertThat(get("/v1/runs/" + run).body().get("error").asString()).contains("StackOverflowError", "real reason");
+    }
+
+    @Test
     void amountsKeepEveryDigitAfterReplay() throws Exception {
         UUID run = startRun("odd-results", "\"12345678901234567.123456789\"");
 

@@ -2,12 +2,14 @@ package io.github.parthgupta21.stepsafe;
 
 import io.github.parthgupta21.stepsafe.engine.Decision;
 import io.github.parthgupta21.stepsafe.engine.NonRetryableException;
+import io.github.parthgupta21.stepsafe.engine.SimulatedCrash;
 import io.github.parthgupta21.stepsafe.engine.StepOptions;
 import io.github.parthgupta21.stepsafe.engine.Workflow;
 import io.github.parthgupta21.stepsafe.engine.WorkflowContext;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
@@ -51,7 +53,7 @@ class TestWorkflows {
             for (int i = 1; i <= 20; i++) {
                 ctx.step("step-" + i, String.class, TestWorkflows::count);
                 if (i == 10 && crash) {
-                    throw new Error("simulated crash");
+                    SimulatedCrash.now();
                 }
             }
             return "finished";
@@ -63,7 +65,7 @@ class TestWorkflows {
         return new TestWorkflow("renamed-step", (ctx, input) -> {
             ctx.step(changed ? "new-name" : "old-name", String.class, TestWorkflows::count);
             if (crash) {
-                throw new Error("simulated crash");
+                SimulatedCrash.now();
             }
             return "finished";
         });
@@ -76,7 +78,7 @@ class TestWorkflows {
                 ctx.step("removed", String.class, TestWorkflows::count);
             }
             if (crash) {
-                throw new Error("simulated crash");
+                SimulatedCrash.now();
             }
             return "finished";
         });
@@ -163,6 +165,28 @@ class TestWorkflows {
     }
 
     @Bean
+    Workflow<?, ?> oneStepPerKey() {
+        return new TestWorkflow("one-step-per-key", (ctx, input) -> {
+            Map<String, Object> items = new LinkedHashMap<>();
+            items.put("bbb", 1);
+            items.put("a", 2);
+            Map<?, ?> saved = ctx.step("load", Map.class, key -> items);
+            for (Object item : saved.keySet()) {
+                ctx.step("item-" + item, String.class, TestWorkflows::count);
+                ctx.sleep("nap-" + item, Duration.ofMillis(100));
+            }
+            return "finished";
+        });
+    }
+
+    @Bean
+    Workflow<?, ?> brokenCode() {
+        return new TestWorkflow("broken-code", (ctx, input) -> {
+            throw new StackOverflowError("real reason");
+        });
+    }
+
+    @Bean
     Workflow<?, ?> swallowsExceptions() {
         return new TestWorkflow("swallows-exceptions", (ctx, input) -> {
             try {
@@ -171,7 +195,7 @@ class TestWorkflows {
                 count("swallowed");
             }
             if (crash) {
-                throw new Error("simulated crash");
+                SimulatedCrash.now();
             }
             return ctx.step("later", String.class, TestWorkflows::count);
         });

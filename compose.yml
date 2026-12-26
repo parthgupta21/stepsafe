@@ -1,0 +1,78 @@
+name: stepsafe
+
+x-app: &app
+  build: .
+  image: stepsafe
+  restart: unless-stopped
+  environment: &env
+    DB_URL: jdbc:postgresql://postgres:5432/stepsafe
+    KAFKA_SERVERS: kafka:9092
+    STEPSAFE_API_KEY: ${STEPSAFE_API_KEY:-local-development-key-0123456789abc}
+    TRACE_SAMPLING: ${TRACE_SAMPLING:-1.0}
+    MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: http://tempo:4318/v1/traces
+    LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+  depends_on:
+    postgres: { condition: service_healthy }
+    kafka: { condition: service_healthy }
+
+services:
+  api:
+    <<: *app
+    environment: { <<: *env, SPRING_PROFILES_ACTIVE: "api,dashboard,demo" }
+    ports: ["127.0.0.1:8080:8080"]
+    mem_limit: 640m
+
+  worker:
+    <<: *app
+    environment: { <<: *env, SPRING_PROFILES_ACTIVE: "worker,demo" }
+    mem_limit: 512m
+    deploy: { replicas: 4 }
+
+  publisher:
+    <<: *app
+    environment: { <<: *env, SPRING_PROFILES_ACTIVE: publisher }
+    mem_limit: 512m
+
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: stepsafe, POSTGRES_PASSWORD: stepsafe, POSTGRES_DB: stepsafe }
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "stepsafe", "-h", "127.0.0.1"], interval: 2s, retries: 30 }
+
+  kafka:
+    image: apache/kafka:4.1.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_HEAP_OPTS: -Xmx384m
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+
+  tempo:
+    image: grafana/tempo:2.8.2
+    command: -config.file=/etc/tempo.yml
+    volumes: ["./monitoring/tempo.yml:/etc/tempo.yml:ro"]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment: { GF_AUTH_ANONYMOUS_ENABLED: "true", GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer }
+    volumes:
+      - ./monitoring/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ./monitoring/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./monitoring/stepsafe.json:/var/lib/grafana/dashboards/stepsafe.json:ro
+    ports: ["127.0.0.1:3000:3000"]

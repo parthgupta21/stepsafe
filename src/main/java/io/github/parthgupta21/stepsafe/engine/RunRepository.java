@@ -168,8 +168,10 @@ public class RunRepository {
 
     void saveStep(Run run, SavedStep step) {
         String status = whileOwned(run, () -> {
-            writeStep(run, step.position(), step.name(), "COMPLETED", step.attempts(), step.result().toString(), null);
-            addEvent(run.id(), "StepCompleted", step.name(), step.attempts());
+            // False when the first commit worked but its reply was lost, and this is the second try.
+            if (writeStep(run, step.position(), step.name(), "COMPLETED", step.attempts(), step.result().toString(), null)) {
+                addEvent(run.id(), "StepCompleted", step.name(), step.attempts());
+            }
             String newStatus = jdbc.sql("""
                     UPDATE workflow_run
                     SET recovery_count = 0, updated_at = now(),
@@ -281,7 +283,7 @@ public class RunRepository {
             if (waiting) {
                 jdbc.sql("""
                         UPDATE workflow_step
-                        SET status = 'COMPLETED', attempts = 1, result = :decision::jsonb, completed_at = now()
+                        SET status = 'COMPLETED', attempts = 1, result = :decision::json, completed_at = now()
                         WHERE run_id = :id AND name = :step
                         """)
                         .param("decision", json.writeValueAsString(decision))
@@ -307,15 +309,16 @@ public class RunRepository {
                 .update();
     }
 
-    private void writeStep(Run run, int position, String name, String status, int attempts, String result,
+    private boolean writeStep(Run run, int position, String name, String status, int attempts, String result,
             String error) {
-        jdbc.sql("""
+        return jdbc.sql("""
                 INSERT INTO workflow_step (run_id, position, name, status, attempts, result, error, completed_at)
-                VALUES (:run, :position, :name, :status, :attempts, :result::jsonb, :error,
+                VALUES (:run, :position, :name, :status, :attempts, :result::json, :error,
                         CASE WHEN :status = 'COMPLETED' THEN now() END)
                 ON CONFLICT (run_id, position) DO UPDATE
                 SET status = excluded.status, attempts = excluded.attempts, result = excluded.result,
                     error = excluded.error, completed_at = excluded.completed_at
+                WHERE workflow_step.status <> 'COMPLETED'
                 """)
                 .param("run", run.id())
                 .param("position", position)
@@ -324,7 +327,7 @@ public class RunRepository {
                 .param("attempts", attempts)
                 .param("result", result)
                 .param("error", error)
-                .update();
+                .update() == 1;
     }
 
     private void addEvent(UUID runId, String type, String step, Integer attempt) {

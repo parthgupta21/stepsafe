@@ -58,7 +58,7 @@ class RunApiTest extends IntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"null", "[]", "{}", "{\"topic\": \"x\"}", "not json", "",
+    @ValueSource(strings = {"{\"topic\": \"x\", \"email\": \"y\", \"n\": 1e200000}", "null", "[]", "{}", "{\"topic\": \"x\"}", "not json", "",
             "{\"topic\": \"nul \\u0000 byte\", \"email\": \"a@example.com\"}"})
     void badInputIsRejected(String input) throws Exception {
         assertThat(start("research-report", UUID.randomUUID().toString(), input).status()).isEqualTo(400);

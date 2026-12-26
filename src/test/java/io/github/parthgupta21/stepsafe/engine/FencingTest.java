@@ -103,6 +103,17 @@ class FencingTest extends IntegrationTest {
     }
 
     @Test
+    void savingAStepAgainAfterALostReplyAddsNoSecondEvent() throws Exception {
+        startRun("twenty-steps", "\"x\"");
+        Run run = claimOne("worker");
+        runs.saveStep(run, step("done"));
+        runs.saveStep(run, step("done"));
+
+        assertThat(jdbc.sql("SELECT count(*) FROM outbox_event WHERE run_id = ? AND type = 'StepCompleted'")
+                .param(run.id()).query(Integer.class).single()).isEqualTo(1);
+    }
+
+    @Test
     void cleanupDeletesOnlyOldFinishedRuns() throws Exception {
         for (int i = 0; i < 3; i++) {
             startRun("twenty-steps", "\"x\"");

@@ -25,7 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
                 "management.server.port=0",
                 "stepsafe.api-key=" + IntegrationTest.API_KEY})
 @Import(TestWorkflows.class)
-@ActiveProfiles({"api", "worker"})
+@ActiveProfiles({"api", "worker", "demo"})
 public abstract class IntegrationTest {
 
     static final String API_KEY = "test-key-with-at-least-32-characters";

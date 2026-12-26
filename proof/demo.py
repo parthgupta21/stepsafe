@@ -1,0 +1,38 @@
+"""Demo: kills the worker while the AI call is running, then shows another worker finishing the job."""
+import time
+import uuid
+
+from common import call, containers, docker, number, sql, wait_for_api, wait_until
+
+wait_for_api()
+run = call("POST", "/v1/workflows/research-report/runs",
+           {"topic": "electric buses in Delhi", "email": "reader@example.com"}, f"demo-{uuid.uuid4()}")["runId"]
+print(f"Started run {run}")
+
+
+def calls(step):
+    return int(number(f"SELECT coalesce(max(calls), 0) FROM demo_effect WHERE idempotency_key = '{run}:{step}'"))
+
+
+wait_until(lambda: calls("summarize") == 1, 30, "the AI call to start")
+print("Step 1 (search) is saved. Step 2 (AI summary) is running.")
+
+owner = sql(f"SELECT lease_owner FROM workflow_run WHERE id = '{run}'")[0][0]
+worker = next(c for c in containers("worker") if owner.startswith(c[:12]))
+docker("kill", worker)
+killed = time.monotonic()
+print(f"Killed worker {worker[:12]} in the middle of step 2. Its lease ends within 30 seconds.")
+
+wait_until(lambda: number(f"SELECT lease_token FROM workflow_run WHERE id = '{run}'") == 2, 60, "a takeover")
+print(f"Another worker took over after {time.monotonic() - killed:.0f} seconds.")
+wait_until(lambda: call("GET", f"/v1/runs/{run}")["status"] == "WAITING", 30, "the approval step")
+print("Step 2 is saved. The run is waiting for the manager.")
+
+call("POST", f"/v1/runs/{run}/approvals/manager-ok", {"approved": True, "comment": "Looks good"})
+wait_until(lambda: call("GET", f"/v1/runs/{run}")["status"] == "COMPLETED", 30, "the run to finish")
+docker("start", worker)
+print(f"Approved and completed: {call('GET', f'/v1/runs/{run}')['output']}\n")
+
+for step, meaning in (("search", "saved before the crash, so not called again"),
+                      ("summarize", "interrupted, so called again with the same key"), ("email", "sent once")):
+    print(f"  {step:10} called {calls(step)} time(s): {meaning}")
