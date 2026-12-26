@@ -3,17 +3,13 @@ package io.github.parthgupta21.stepsafe;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
-import io.github.parthgupta21.stepsafe.engine.RunRepository;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.beans.factory.annotation.Autowired;
 
 class ReplayTest extends IntegrationTest {
-
-    @Autowired RunRepository runs;
 
     @BeforeEach
     void reset() {
@@ -27,7 +23,7 @@ class ReplayTest extends IntegrationTest {
         UUID run = startRun("twenty-steps", "\"x\"");
         awaitSavedSteps(run, 10);
 
-        restart();
+        TestWorkflows.crash = false;
 
         awaitStatus(run, "COMPLETED");
         for (int i = 1; i <= 20; i++) {
@@ -43,7 +39,7 @@ class ReplayTest extends IntegrationTest {
         awaitSavedSteps(run, 1);
 
         TestWorkflows.changed = true;
-        restart();
+        TestWorkflows.crash = false;
 
         awaitStatus(run, "FAILED");
         assertThat(get("/v1/runs/" + run).body().get("error").asString())
@@ -59,12 +55,7 @@ class ReplayTest extends IntegrationTest {
     }
 
     private void awaitSavedSteps(UUID run, int expected) {
-        await().until(() -> jdbc.sql("SELECT count(*) FROM workflow_step WHERE run_id = ?")
+        await().dontCatchUncaughtExceptions().until(() -> jdbc.sql("SELECT count(*) FROM workflow_step WHERE run_id = ?")
                 .param(run).query(Integer.class).single() == expected);
-    }
-
-    private void restart() {
-        TestWorkflows.crash = false;
-        runs.makeInterruptedRunsReady();
     }
 }

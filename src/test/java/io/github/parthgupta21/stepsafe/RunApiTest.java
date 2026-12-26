@@ -2,6 +2,7 @@ package io.github.parthgupta21.stepsafe;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -36,7 +37,7 @@ class RunApiTest extends IntegrationTest {
         String key = UUID.randomUUID().toString();
         Callable<Response> request = () -> start("research-report", key, INPUT);
         try (ExecutorService pool = Executors.newFixedThreadPool(20)) {
-            List<Response> responses = new java.util.ArrayList<>();
+            List<Response> responses = new ArrayList<>();
             for (Future<Response> f : pool.invokeAll(IntStream.range(0, 100).mapToObj(i -> request).toList())) {
                 responses.add(f.get());
             }

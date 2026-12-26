@@ -19,14 +19,15 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT,
+        properties = {"stepsafe.worker.lease=2s", "stepsafe.worker.poll=100ms"})
 @Import(TestWorkflows.class)
-abstract class IntegrationTest {
+public abstract class IntegrationTest {
 
-    record Response(int status, JsonNode body) {}
+    protected record Response(int status, JsonNode body) {}
 
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16");
+    protected static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:16");
 
     static {
         POSTGRES.start();
@@ -34,34 +35,34 @@ abstract class IntegrationTest {
 
     private static final HttpClient HTTP = HttpClient.newHttpClient();
 
-    @Autowired JdbcClient jdbc;
-    @Autowired JsonMapper json;
+    @Autowired protected JdbcClient jdbc;
+    @Autowired protected JsonMapper json;
     @LocalServerPort int port;
 
-    Response get(String path) throws Exception {
+    protected Response get(String path) throws Exception {
         return send(request(path).GET());
     }
 
-    Response post(String path, String body, String... headers) throws Exception {
+    protected Response post(String path, String body, String... headers) throws Exception {
         HttpRequest.Builder request = request(path).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         return send(headers.length == 0 ? request : request.headers(headers));
     }
 
-    Response start(String workflow, String idempotencyKey, String input) throws Exception {
+    protected Response start(String workflow, String idempotencyKey, String input) throws Exception {
         return post("/v1/workflows/" + workflow + "/runs", input, "Idempotency-Key", idempotencyKey);
     }
 
-    UUID startRun(String workflow, String input) throws Exception {
+    protected UUID startRun(String workflow, String input) throws Exception {
         return UUID.fromString(start(workflow, UUID.randomUUID().toString(), input).body().get("runId").asString());
     }
 
-    String status(UUID runId) {
+    protected String status(UUID runId) {
         return jdbc.sql("SELECT status FROM workflow_run WHERE id = ?").param(runId).query(String.class).single();
     }
 
-    void awaitStatus(UUID runId, String expected) {
-        await().atMost(Duration.ofSeconds(20)).until(() -> status(runId), expected::equals);
+    protected void awaitStatus(UUID runId, String expected) {
+        await().dontCatchUncaughtExceptions().atMost(Duration.ofSeconds(20)).until(() -> status(runId), expected::equals);
     }
 
     private HttpRequest.Builder request(String path) {

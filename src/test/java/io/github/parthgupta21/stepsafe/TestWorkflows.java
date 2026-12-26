@@ -5,8 +5,10 @@ import io.github.parthgupta21.stepsafe.engine.WorkflowContext;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 @TestConfiguration
 class TestWorkflows {
@@ -69,6 +71,38 @@ class TestWorkflows {
             }
             return "finished";
         });
+    }
+
+    @Bean
+    Workflow<?, ?> threeEffects(JdbcClient jdbc, @Value("${kill-at:nowhere}") String killAt) {
+        return new TestWorkflow("three-effects", (ctx, input) -> {
+            ctx.step("one", String.class, key -> {
+                recordEffect(jdbc, key);
+                while (!jdbc.sql("SELECT open FROM gate").query(Boolean.class).single()) {
+                    Thread.sleep(20);
+                }
+                return key;
+            });
+            ctx.step("two", String.class, key -> {
+                killIf(killAt.equals("before-call"));
+                recordEffect(jdbc, key);
+                killIf(killAt.equals("after-call"));
+                return key;
+            });
+            killIf(killAt.equals("after-save"));
+            return ctx.step("three", String.class, key -> recordEffect(jdbc, key));
+        });
+    }
+
+    private static String recordEffect(JdbcClient jdbc, String key) {
+        jdbc.sql("INSERT INTO effect (key) VALUES (?)").param(key).update();
+        return key;
+    }
+
+    private static void killIf(boolean kill) {
+        if (kill) {
+            Runtime.getRuntime().halt(9);
+        }
     }
 
     @Bean
