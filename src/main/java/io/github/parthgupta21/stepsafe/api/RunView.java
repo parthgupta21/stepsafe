@@ -10,5 +10,9 @@ record RunView(UUID runId, String workflow, int version, String status, JsonNode
 
     record StepView(int position, String name, String status, int attempts, String error, Instant completedAt) {}
 
+    RunView withSteps(List<StepView> newSteps) {
+        return new RunView(runId, workflow, version, status, input, output, error, createdAt, newSteps);
+    }
+
     record Summary(UUID runId, String workflow, String status, Instant createdAt) {}
 }

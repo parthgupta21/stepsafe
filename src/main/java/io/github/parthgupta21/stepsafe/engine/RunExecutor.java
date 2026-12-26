@@ -3,6 +3,7 @@ package io.github.parthgupta21.stepsafe.engine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @Component
@@ -29,7 +30,7 @@ public class RunExecutor {
         tracing.insideRun(run, () -> execute(run, registry.get(run.workflowName(), run.workflowVersion())));
     }
 
-    private void fail(Run run, Exception e) {
+    private void fail(Run run, Throwable e) {
         try {
             runs.fail(run, e);
             log.warn("Run {} failed: {}", run.id(), e.getClass().getSimpleName());
@@ -43,11 +44,13 @@ public class RunExecutor {
         try {
             Object output = workflow.run(ctx, json.treeToValue(run.input(), workflow.inputType()));
             ctx.requireAllSavedStepsUsed();
-            runs.complete(run, json.valueToTree(output));
+            JsonNode outputJson = json.valueToTree(output);
+            StorableJson.check("Workflow output", outputJson);
+            runs.complete(run, outputJson);
             log.info("Run {} completed", run.id());
         } catch (StopRun stop) {
             log.info("Stopped working on run {}: {}", run.id(), stop.getMessage());
-        } catch (Exception e) {
+        } catch (Exception | EngineFailure e) {
             fail(run, e);
         }
     }

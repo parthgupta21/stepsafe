@@ -43,7 +43,27 @@ class ReplayTest extends IntegrationTest {
 
         awaitStatus(run, "FAILED");
         assertThat(get("/v1/runs/" + run).body().get("error").asString())
-                .contains("NonDeterministicWorkflowException");
+                .contains("Non-deterministic workflow");
+    }
+
+    @Test
+    void workflowCannotSwallowAChangedStep() throws Exception {
+        TestWorkflows.crash = true;
+        UUID run = startRun("swallows-exceptions", "\"x\"");
+        awaitSavedSteps(run, 1);
+        TestWorkflows.changed = true;
+        TestWorkflows.crash = false;
+
+        awaitStatus(run, "FAILED");
+        assertThat(TestWorkflows.CALLS).doesNotContainKey(run + ":later");
+    }
+
+    @Test
+    void amountsKeepEveryDigitAfterReplay() throws Exception {
+        UUID run = startRun("odd-results", "\"12345678901234567.123456789\"");
+
+        awaitStatus(run, "COMPLETED");
+        assertThat(get("/v1/runs/" + run).body().get("output").asString()).isEqualTo("12345678901234567.123456789");
     }
 
     private void awaitSavedSteps(UUID run, int expected) {

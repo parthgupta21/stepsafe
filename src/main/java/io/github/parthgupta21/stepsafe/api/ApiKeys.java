@@ -18,19 +18,26 @@ class ApiKeys implements ApplicationRunner {
     private static final int MIN_LENGTH = 32;
 
     private final JdbcClient jdbc;
-    private final String firstKey;
+    private final String configuredKey;
 
-    ApiKeys(JdbcClient jdbc, @Value("${stepsafe.api-key}") String firstKey) {
+    ApiKeys(JdbcClient jdbc, @Value("${stepsafe.api-key}") String configuredKey) {
         this.jdbc = jdbc;
-        this.firstKey = firstKey;
+        this.configuredKey = configuredKey;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        if (firstKey.length() < MIN_LENGTH) {
+        if (configuredKey.length() < MIN_LENGTH) {
             throw new IllegalStateException("STEPSAFE_API_KEY must have at least 32 characters");
         }
-        jdbc.sql("INSERT INTO api_key (key_hash) VALUES (?) ON CONFLICT DO NOTHING").param(hash(firstKey)).update();
+        String hash = hash(configuredKey);
+        jdbc.sql("UPDATE api_key SET revoked_at = now() WHERE from_config AND revoked_at IS NULL AND key_hash <> ?")
+                .param(hash).update();
+        jdbc.sql("INSERT INTO api_key (key_hash, from_config) VALUES (?, true) ON CONFLICT DO NOTHING")
+                .param(hash).update();
+        if (!isValid(configuredKey)) {
+            throw new IllegalStateException("STEPSAFE_API_KEY was revoked earlier. Set a new key");
+        }
     }
 
     boolean isValid(String key) {

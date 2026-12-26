@@ -56,6 +56,7 @@ class CancelTest extends IntegrationTest {
         assertThat(second).isNotEmpty();
         assertThat(second.findValuesAsString("runId")).doesNotContainAnyElementsOf(first.findValuesAsString("runId"));
         assertThat(get("/v1/runs?status=CANCELLED").body().findValuesAsString("status")).allMatch("CANCELLED"::equals);
+        assertThat(get("/v1/runs?cursor=" + UUID.randomUUID()).status()).isEqualTo(400);
         assertThat(get("/v1/runs?status=nonsense").status()).isEqualTo(400);
     }
 

@@ -1,6 +1,5 @@
 package io.github.parthgupta21.stepsafe.engine;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
@@ -11,12 +10,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 public class WorkflowContext {
 
-    private static final int MAX_RESULT_BYTES = 256 * 1024;
+    private static final Pattern STEP_NAME = Pattern.compile("[A-Za-z0-9._-]{1,100}");
     private static final ExecutorService STEP_THREADS = Executors.newVirtualThreadPerTaskExecutor();
 
     private final Run run;
@@ -51,10 +52,12 @@ public class WorkflowContext {
         T result;
         JsonNode resultJson;
         try {
-            result = runWithTimeout(name, attempt, options.timeout(), work);
-            resultJson = json.valueToTree(result);
-            requireAllowedSize(resultJson);
-        } catch (Exception e) {
+            T returned = runWithTimeout(name, attempt, options.timeout(), work);
+            resultJson = toStorableJson(name, returned);
+            result = readBack(name, resultJson, resultType);
+        } catch (StopRun | EngineFailure e) {
+            throw e;
+        } catch (Throwable e) {
             boolean retry = attempt < options.maxAttempts() && !(e instanceof NonRetryableException);
             runs.saveFailedAttempt(run, position, name, attempt, e, retry ? options.delayAfter(attempt) : null);
             metrics.step(retry ? "retry" : "failed", Duration.ofNanos(System.nanoTime() - started));
@@ -93,7 +96,10 @@ public class WorkflowContext {
 
     private SavedStep nextStep(String name) {
         if (!namesUsed.add(name)) {
-            throw new IllegalArgumentException("Step name used twice in one run: " + name);
+            throw new EngineFailure("Step name used twice in one run: " + name);
+        }
+        if (!STEP_NAME.matcher(name).matches()) {
+            throw new EngineFailure("Step names may use letters, digits, dot, dash and underscore: " + name);
         }
         position++;
         if (position >= savedSteps.size()) {
@@ -106,7 +112,7 @@ public class WorkflowContext {
 
     private void requireSameName(SavedStep saved, String name) {
         if (!saved.name().equals(name)) {
-            throw new NonDeterministicWorkflowException(saved.position(), saved.name(), name);
+            throw EngineFailure.changedSteps(saved, name);
         }
     }
 
@@ -126,9 +132,23 @@ public class WorkflowContext {
         }
     }
 
-    private void requireAllowedSize(JsonNode result) {
-        if (result.toString().getBytes(StandardCharsets.UTF_8).length > MAX_RESULT_BYTES) {
-            throw new NonRetryableException("Step result is larger than 256 KB. Save the data elsewhere and return a link");
+    private JsonNode toStorableJson(String step, Object returned) {
+        try {
+            JsonNode result = json.valueToTree(returned);
+            StorableJson.check("Result of step '" + step + "'", result);
+            return result;
+        } catch (JacksonException e) {
+            throw new NonRetryableException("Result of step '" + step + "' cannot be saved as JSON");
+        }
+    }
+
+    // Returned on the first pass too, so the workflow sees the same value before and after a crash.
+    private <T> T readBack(String step, JsonNode result, Class<T> resultType) {
+        try {
+            return json.treeToValue(result, resultType);
+        } catch (JacksonException e) {
+            throw new NonRetryableException("Result of step '" + step + "' cannot be read back as "
+                    + resultType.getSimpleName());
         }
     }
 }

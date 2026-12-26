@@ -25,6 +25,7 @@ import org.springframework.stereotype.Component;
 class Worker implements SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
+    private static final int CLEANUP_BATCH = 1000;
 
     private final String id = UUID.randomUUID().toString();
     private final Map<UUID, Long> ownedTokens = new ConcurrentHashMap<>();
@@ -36,6 +37,7 @@ class Worker implements SmartLifecycle {
     private ExecutorService threads;
     private ScheduledExecutorService poller;
     private ScheduledExecutorService leaseRenewer;
+    private ScheduledExecutorService cleaner;
     private volatile boolean running;
 
     Worker(RunRepository runs, RunExecutor executor, WorkflowRegistry registry, WorkerProperties properties) {
@@ -51,18 +53,21 @@ class Worker implements SmartLifecycle {
         threads = Executors.newFixedThreadPool(properties.threads());
         poller = Executors.newSingleThreadScheduledExecutor();
         leaseRenewer = Executors.newSingleThreadScheduledExecutor();
+        cleaner = Executors.newSingleThreadScheduledExecutor();
         running = true;
         repeat(poller, properties.poll(), this::claimRuns);
         repeat(leaseRenewer, properties.lease().dividedBy(3), this::renewLeases);
-        repeat(poller, Duration.ofHours(1), () -> runs.deleteFinishedBefore(properties.retention()));
+        repeat(cleaner, Duration.ofHours(1), this::deleteOldRuns);
     }
 
     @Override
     public void stop() {
         running = false;
+        cleaner.shutdownNow();
         poller.shutdown();
-        threads.shutdown();
         try {
+            poller.awaitTermination(5, TimeUnit.SECONDS);
+            threads.shutdown();
             threads.awaitTermination(properties.shutdownWait().toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -101,6 +106,12 @@ class Worker implements SmartLifecycle {
             if (running) {
                 poller.execute(this::claimRuns);
             }
+        }
+    }
+
+    private void deleteOldRuns() {
+        while (running && runs.deleteFinishedBefore(properties.retention(), CLEANUP_BATCH) == CLEANUP_BATCH) {
+            log.info("Deleted {} old runs", CLEANUP_BATCH);
         }
     }
 
