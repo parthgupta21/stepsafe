@@ -1,11 +1,28 @@
 spring:
   application.name: stepsafe
-  profiles.default: api,worker
+  profiles.default: api,worker,publisher,dashboard
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/stepsafe}
     username: ${DB_USER:stepsafe}
     password: ${DB_PASSWORD:stepsafe}
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    producer.properties:
+      max.block.ms: 10000
+      request.timeout.ms: 10000
+      delivery.timeout.ms: 20000
+      transaction.timeout.ms: 30000
+    consumer:
+      group-id: dashboard
+      auto-offset-reset: earliest
+      isolation-level: read_committed
   mvc.problemdetails.enabled: true
+
+management:
+  server.port: ${MANAGEMENT_PORT:8081}
+  endpoints.web.exposure.include: health,prometheus
+  otlp.metrics.export.enabled: false
+  tracing.sampling.probability: ${TRACE_SAMPLING:1.0}
 
 stepsafe:
   api-key: ${STEPSAFE_API_KEY:}

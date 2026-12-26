@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StepSafe runs</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; color: #1f2937; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid #e5e7eb; }
+  td:first-child { font-family: ui-monospace, monospace; }
+  .RunCompleted { color: #15803d; } .RunFailed { color: #b91c1c; } .RunWaiting { color: #b45309; }
+  #message { min-height: 1.5rem; color: #b91c1c; }
+</style>
+</head>
+<body>
+<h1>Runs</h1>
+<form id="login"><label>API key <input id="key" type="password" autocomplete="off" required></label> <button>Show runs</button></form>
+<p id="message" role="status"></p>
+<table hidden>
+  <thead><tr><th>Run</th><th>Last event</th><th>Step</th><th>Steps done</th><th>Recoveries</th><th>Updated</th></tr></thead>
+  <tbody></tbody>
+</table>
+<script>
+const table = document.querySelector('table'), body = document.querySelector('tbody'), message = document.getElementById('message');
+let key, timer;
+document.getElementById('login').addEventListener('submit', event => {
+  event.preventDefault();
+  key = document.getElementById('key').value;
+  clearTimeout(timer);
+  refresh();
+});
+async function refresh() {
+  try {
+    const response = await fetch('/v1/dashboard', { headers: { 'X-API-Key': key } });
+    if (response.status === 401) { table.hidden = true; message.textContent = 'This API key is not valid.'; return; }
+    if (!response.ok) throw new Error();
+    show(await response.json());
+    message.textContent = '';
+  } catch {
+    message.textContent = 'Cannot reach the server. Trying again.';
+  }
+  timer = setTimeout(refresh, 1000);
+}
+function show(runs) {
+  table.hidden = false;
+  body.replaceChildren(...runs.map(run => {
+    const row = document.createElement('tr');
+    const cells = [run.runId, run.lastEvent, run.lastStep ?? '', run.stepsCompleted, run.recoveries, new Date(run.updatedAt).toLocaleTimeString()];
+    row.append(...cells.map(text => { const cell = document.createElement('td'); cell.textContent = text; return cell; }));
+    row.children[1].className = run.lastEvent;
+    return row;
+  }));
+}
+</script>
+</body>
+</html>

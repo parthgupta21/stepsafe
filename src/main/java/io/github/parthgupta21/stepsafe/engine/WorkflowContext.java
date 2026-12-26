@@ -23,14 +23,18 @@ public class WorkflowContext {
     private final List<SavedStep> savedSteps;
     private final RunRepository runs;
     private final JsonMapper json;
+    private final EngineMetrics metrics;
+    private final RunTracing tracing;
     private final Set<String> namesUsed = new HashSet<>();
     private int position = -1;
 
-    WorkflowContext(Run run, RunRepository runs, JsonMapper json) {
+    WorkflowContext(Run run, RunRepository runs, JsonMapper json, EngineMetrics metrics, RunTracing tracing) {
         this.run = run;
         this.savedSteps = runs.savedSteps(run.id());
         this.runs = runs;
         this.json = json;
+        this.metrics = metrics;
+        this.tracing = tracing;
     }
 
     public <T> T step(String name, Class<T> resultType, StepWork<T> work) {
@@ -43,18 +47,21 @@ public class WorkflowContext {
             return json.treeToValue(saved.result(), resultType);
         }
         int attempt = saved == null ? 1 : saved.attempts() + 1;
+        long started = System.nanoTime();
         T result;
         JsonNode resultJson;
         try {
-            result = runWithTimeout(work, run.id() + ":" + name, options.timeout());
+            result = runWithTimeout(name, attempt, options.timeout(), work);
             resultJson = json.valueToTree(result);
             requireAllowedSize(resultJson);
         } catch (Exception e) {
             boolean retry = attempt < options.maxAttempts() && !(e instanceof NonRetryableException);
             runs.saveFailedAttempt(run, position, name, attempt, e, retry ? options.delayAfter(attempt) : null);
+            metrics.step(retry ? "retry" : "failed", Duration.ofNanos(System.nanoTime() - started));
             throw new StopRun(retry ? "Step will be retried" : "Step failed");
         }
         runs.saveStep(run, new SavedStep(position, name, true, attempt, resultJson));
+        metrics.step("completed", Duration.ofNanos(System.nanoTime() - started));
         return result;
     }
 
@@ -103,8 +110,9 @@ public class WorkflowContext {
         }
     }
 
-    private <T> T runWithTimeout(StepWork<T> work, String idempotencyKey, Duration timeout) throws Exception {
-        Future<T> result = STEP_THREADS.submit(() -> work.run(idempotencyKey));
+    private <T> T runWithTimeout(String name, int attempt, Duration timeout, StepWork<T> work) throws Exception {
+        String idempotencyKey = run.id() + ":" + name;
+        Future<T> result = STEP_THREADS.submit(tracing.insideStep(name, attempt, () -> work.run(idempotencyKey)));
         try {
             return result.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {

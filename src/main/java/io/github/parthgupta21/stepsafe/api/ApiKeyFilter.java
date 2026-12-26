@@ -5,18 +5,26 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.Set;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @Component
-@Profile("api")
+@Profile({"api", "dashboard"})
 class ApiKeyFilter extends OncePerRequestFilter {
+
+    private static final Set<String> PUBLIC_PAGES = Set.of("/", "/index.html");
 
     private final ApiKeys keys;
 
     ApiKeyFilter(ApiKeys keys) {
         this.keys = keys;
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return request.getMethod().equals("GET") && PUBLIC_PAGES.contains(request.getRequestURI());
     }
 
     @Override

@@ -28,24 +28,34 @@ public class RunRepository {
     private final JdbcClient jdbc;
     private final TransactionOperations transaction;
     private final JsonMapper json;
+    private final EngineMetrics metrics;
+    private final RunTracing tracing;
 
-    RunRepository(JdbcClient jdbc, TransactionOperations transaction, JsonMapper json) {
+    RunRepository(JdbcClient jdbc, TransactionOperations transaction, JsonMapper json, EngineMetrics metrics,
+            RunTracing tracing) {
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.json = json;
+        this.metrics = metrics;
+        this.tracing = tracing;
     }
 
     public boolean create(UUID id, Workflow<?, ?> workflow, String idempotencyKey, JsonNode input) {
         return jdbc.sql("""
-                INSERT INTO workflow_run (id, workflow_name, workflow_version, idempotency_key, input)
-                VALUES (:id, :name, :version, :key, :input::jsonb)
-                ON CONFLICT (workflow_name, idempotency_key) DO NOTHING
+                WITH created AS (
+                    INSERT INTO workflow_run (id, workflow_name, workflow_version, idempotency_key, input, trace_parent)
+                    VALUES (:id, :name, :version, :key, :input::jsonb, :trace)
+                    ON CONFLICT (workflow_name, idempotency_key) DO NOTHING
+                    RETURNING id
+                )
+                INSERT INTO outbox_event (run_id, type) SELECT id, 'RunStarted' FROM created
                 """)
                 .param("id", id)
                 .param("name", workflow.name())
                 .param("version", workflow.version())
                 .param("key", idempotencyKey)
                 .param("input", input.toString())
+                .param("trace", tracing.currentTraceParent())
                 .update() == 1;
     }
 
@@ -68,31 +78,48 @@ public class RunRepository {
                     WHERE %s AND (workflow_name, workflow_version) IN (:registered)
                     ORDER BY %s LIMIT :limit
                     FOR UPDATE SKIP LOCKED
-                )
+                ), claimed AS (
                 UPDATE workflow_run r
                 SET status = 'RUNNING', lease_owner = :worker, lease_token = r.lease_token + 1,
                     lease_until = now() + :lease * interval '1 millisecond',
                     recovery_count = r.recovery_count + :recoveries, updated_at = now()
                 FROM picked WHERE r.id = picked.id
-                RETURNING r.*
+                RETURNING r.*, extract(epoch FROM now() - r.ready_at) * 1000 AS waited
+                ), recovered AS (
+                    INSERT INTO outbox_event (run_id, type)
+                    SELECT id, 'RunRecovered' FROM claimed WHERE :recoveries > 0
+                )
+                SELECT * FROM claimed
                 """.formatted(condition, order))
                 .param("registered", registry.namesAndVersions())
                 .param("limit", limit)
                 .param("worker", worker)
                 .param("lease", lease.toMillis())
                 .param("recoveries", recoveries)
-                .query(this::toRun)
+                .query((row, n) -> {
+                    if (recoveries > 0) {
+                        metrics.recovered();
+                    } else {
+                        metrics.pickedUp(Duration.ofMillis(row.getLong("waited")));
+                    }
+                    return toRun(row);
+                })
                 .list();
     }
 
     private void closeRunsThatMustNotContinue() {
         jdbc.sql("""
+                WITH closed AS (
                 UPDATE workflow_run
                 SET status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE 'FAILED' END,
                     error = CASE WHEN cancel_requested THEN NULL
                                  ELSE 'Workers crashed repeatedly without saving a step' END,
                     updated_at = now()
                 WHERE status = 'RUNNING' AND lease_until < now() AND (cancel_requested OR recovery_count >= :max)
+                RETURNING id, status
+                )
+                INSERT INTO outbox_event (run_id, type)
+                SELECT id, CASE status WHEN 'CANCELLED' THEN 'RunCancelled' ELSE 'RunFailed' END FROM closed
                 """)
                 .param("max", MAX_RECOVERIES)
                 .update();
@@ -111,10 +138,15 @@ public class RunRepository {
 
     public void release(UUID runId, long leaseToken) {
         jdbc.sql("""
+                WITH released AS (
                 UPDATE workflow_run
                 SET status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE 'READY' END,
                     ready_at = now(), updated_at = now()
                 WHERE id = :id AND lease_token = :token AND status = 'RUNNING'
+                RETURNING id, status
+                )
+                INSERT INTO outbox_event (run_id, type)
+                SELECT id, 'RunCancelled' FROM released WHERE status = 'CANCELLED'
                 """)
                 .param("id", runId)
                 .param("token", leaseToken)
@@ -136,7 +168,8 @@ public class RunRepository {
     void saveStep(Run run, SavedStep step) {
         String status = whileOwned(run, () -> {
             writeStep(run, step.position(), step.name(), "COMPLETED", step.attempts(), step.result().toString(), null);
-            return jdbc.sql("""
+            addEvent(run.id(), "StepCompleted", step.name(), step.attempts());
+            String newStatus = jdbc.sql("""
                     UPDATE workflow_run
                     SET recovery_count = 0, updated_at = now(),
                         status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE status END
@@ -145,6 +178,10 @@ public class RunRepository {
                     .param("id", run.id())
                     .query(String.class)
                     .single();
+            if (newStatus.equals("CANCELLED")) {
+                addEvent(run.id(), "RunCancelled", null, null);
+            }
+            return newStatus;
         });
         if (status.equals("CANCELLED")) {
             throw new StopRun("Cancelled");
@@ -155,6 +192,9 @@ public class RunRepository {
         boolean retry = retryDelay != null;
         whileOwned(run, () -> {
             writeStep(run, position, name, retry ? "RETRYING" : "FAILED", attempt, null, describe(e));
+            if (retry) {
+                addEvent(run.id(), "StepRetryScheduled", name, attempt);
+            }
             return retry
                     ? moveTo(run, "READY", retryDelay, null, null)
                     : moveTo(run, "FAILED", Duration.ZERO, null, "Step '" + name + "' failed: " + describe(e));
@@ -164,6 +204,7 @@ public class RunRepository {
     void sleep(Run run, int position, String name, Duration duration) {
         whileOwned(run, () -> {
             writeStep(run, position, name, "WAITING", 0, null, null);
+            addEvent(run.id(), "RunWaiting", name, null);
             return moveTo(run, "READY", duration, null, null);
         });
     }
@@ -171,6 +212,7 @@ public class RunRepository {
     void waitForApproval(Run run, int position, String name) {
         whileOwned(run, () -> {
             writeStep(run, position, name, "WAITING", 0, null, null);
+            addEvent(run.id(), "RunWaiting", name, null);
             return moveTo(run, "WAITING", Duration.ZERO, null, null);
         });
     }
@@ -185,13 +227,21 @@ public class RunRepository {
 
     public boolean cancel(UUID runId) {
         return jdbc.sql("""
+                WITH cancelled AS (
                 UPDATE workflow_run
                 SET cancel_requested = true, updated_at = now(),
                     status = CASE WHEN status = 'RUNNING' THEN status ELSE 'CANCELLED' END
                 WHERE id = :id AND status IN ('READY', 'RUNNING', 'WAITING')
+                RETURNING id, status
+                ), event AS (
+                    INSERT INTO outbox_event (run_id, type)
+                    SELECT id, 'RunCancelled' FROM cancelled WHERE status = 'CANCELLED'
+                )
+                SELECT count(*) FROM cancelled
                 """)
                 .param("id", runId)
-                .update() == 1;
+                .query(Integer.class)
+                .single() == 1;
     }
 
     public boolean retry(UUID runId) {
@@ -209,6 +259,9 @@ public class RunRepository {
                     """)
                     .param("id", runId)
                     .update();
+            if (wasFailed) {
+                addEvent(runId, "RunRetried", null, null);
+            }
             return wasFailed;
         }));
     }
@@ -234,6 +287,7 @@ public class RunRepository {
                         .param("id", runId)
                         .param("step", step)
                         .update();
+                addEvent(runId, "StepCompleted", step, 1);
             }
             return waiting;
         }));
@@ -269,20 +323,37 @@ public class RunRepository {
                 .update();
     }
 
-    private boolean moveTo(Run run, String status, Duration delay, String output, String error) {
-        return jdbc.sql("""
+    private void addEvent(UUID runId, String type, String step, Integer attempt) {
+        jdbc.sql("INSERT INTO outbox_event (run_id, type, step, attempt) VALUES (:run, :type, :step, :attempt)")
+                .param("run", runId)
+                .param("type", type)
+                .param("step", step)
+                .param("attempt", attempt)
+                .update();
+    }
+
+    private String moveTo(Run run, String status, Duration delay, String output, String error) {
+        String newStatus = jdbc.sql("""
                 UPDATE workflow_run
                 SET status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE :status END,
                     ready_at = now() + :delay * interval '1 millisecond',
                     output = :output::jsonb, error = :error, updated_at = now()
-                WHERE id = :id
+                WHERE id = :id RETURNING status
                 """)
                 .param("status", status)
                 .param("delay", delay.toMillis())
                 .param("output", output)
                 .param("error", error)
                 .param("id", run.id())
-                .update() == 1;
+                .query(String.class)
+                .single();
+        switch (newStatus) {
+            case "COMPLETED" -> addEvent(run.id(), "RunCompleted", null, null);
+            case "FAILED" -> addEvent(run.id(), "RunFailed", null, null);
+            case "CANCELLED" -> addEvent(run.id(), "RunCancelled", null, null);
+            default -> { }
+        }
+        return newStatus;
     }
 
     private String describe(Exception e) {
@@ -319,15 +390,19 @@ public class RunRepository {
                 .param("token", run.leaseToken())
                 .query(Integer.class)
                 .optional()
-                .orElseThrow(() -> new StopRun("Another worker owns the run"));
+                .orElseThrow(() -> {
+                    metrics.rejectedWrite();
+                    return new StopRun("Another worker owns the run");
+                });
     }
 
-    private Run toRun(ResultSet row, int n) throws SQLException {
+    private Run toRun(ResultSet row) throws SQLException {
         return new Run(
                 row.getObject("id", UUID.class),
                 row.getString("workflow_name"),
                 row.getInt("workflow_version"),
                 json.readTree(row.getString("input")),
-                row.getLong("lease_token"));
+                row.getLong("lease_token"),
+                row.getString("trace_parent"));
     }
 }

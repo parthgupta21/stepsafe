@@ -15,14 +15,17 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT,
         properties = {"stepsafe.worker.lease=2s", "stepsafe.worker.poll=100ms",
+                "management.server.port=0",
                 "stepsafe.api-key=" + IntegrationTest.API_KEY})
 @Import(TestWorkflows.class)
+@ActiveProfiles({"api", "worker"})
 public abstract class IntegrationTest {
 
     static final String API_KEY = "test-key-with-at-least-32-characters";

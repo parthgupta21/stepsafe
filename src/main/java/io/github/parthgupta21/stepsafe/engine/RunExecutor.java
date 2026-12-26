@@ -13,15 +13,20 @@ public class RunExecutor {
     private final WorkflowRegistry registry;
     private final RunRepository runs;
     private final JsonMapper json;
+    private final EngineMetrics metrics;
+    private final RunTracing tracing;
 
-    RunExecutor(WorkflowRegistry registry, RunRepository runs, JsonMapper json) {
+    RunExecutor(WorkflowRegistry registry, RunRepository runs, JsonMapper json, EngineMetrics metrics,
+            RunTracing tracing) {
         this.registry = registry;
         this.runs = runs;
         this.json = json;
+        this.metrics = metrics;
+        this.tracing = tracing;
     }
 
     public void execute(Run run) {
-        execute(run, registry.get(run.workflowName(), run.workflowVersion()));
+        tracing.insideRun(run, () -> execute(run, registry.get(run.workflowName(), run.workflowVersion())));
     }
 
     private void fail(Run run, Exception e) {
@@ -34,7 +39,7 @@ public class RunExecutor {
     }
 
     private <I> void execute(Run run, Workflow<I, ?> workflow) {
-        WorkflowContext ctx = new WorkflowContext(run, runs, json);
+        WorkflowContext ctx = new WorkflowContext(run, runs, json, metrics, tracing);
         try {
             Object output = workflow.run(ctx, json.treeToValue(run.input(), workflow.inputType()));
             ctx.requireAllSavedStepsUsed();
