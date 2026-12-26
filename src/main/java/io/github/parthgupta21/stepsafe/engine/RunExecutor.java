@@ -50,7 +50,7 @@ public class RunExecutor {
             log.info("Run {} completed", run.id());
         } catch (StopRun stop) {
             log.info("Stopped working on run {}: {}", run.id(), stop.getMessage());
-        } catch (Exception | EngineFailure e) {
+        } catch (Throwable e) {
             fail(run, e);
         }
     }

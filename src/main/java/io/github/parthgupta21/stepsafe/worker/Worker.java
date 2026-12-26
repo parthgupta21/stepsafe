@@ -4,6 +4,8 @@ import io.github.parthgupta21.stepsafe.engine.Run;
 import io.github.parthgupta21.stepsafe.engine.RunExecutor;
 import io.github.parthgupta21.stepsafe.engine.RunRepository;
 import io.github.parthgupta21.stepsafe.engine.WorkflowRegistry;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +29,7 @@ class Worker implements SmartLifecycle {
     private static final Logger log = LoggerFactory.getLogger(Worker.class);
     private static final int CLEANUP_BATCH = 1000;
 
-    private final String id = UUID.randomUUID().toString();
+    private final String id = hostName() + "-" + UUID.randomUUID();
     private final Map<UUID, Long> ownedTokens = new ConcurrentHashMap<>();
     private final RunRepository runs;
     private final RunExecutor executor;
@@ -112,6 +114,14 @@ class Worker implements SmartLifecycle {
     private void deleteOldRuns() {
         while (running && runs.deleteFinishedBefore(properties.retention(), CLEANUP_BATCH) == CLEANUP_BATCH) {
             log.info("Deleted {} old runs", CLEANUP_BATCH);
+        }
+    }
+
+    private static String hostName() {
+        try {
+            return InetAddress.getLocalHost().getHostName();
+        } catch (UnknownHostException e) {
+            return "unknown-host";
         }
     }
 

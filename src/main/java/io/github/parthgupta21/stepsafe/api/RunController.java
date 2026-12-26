@@ -10,8 +10,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -124,6 +127,11 @@ class RunController {
         if (!accepted) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
         }
+    }
+
+    @ExceptionHandler
+    ProblemDetail valueThatPostgresCannotStore(DataIntegrityViolationException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "The request has a value that cannot be stored");
     }
 
     private void requireStorable(String what, JsonNode value) {

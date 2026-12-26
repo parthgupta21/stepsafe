@@ -5,12 +5,15 @@ import static org.awaitility.Awaitility.await;
 
 import io.github.parthgupta21.stepsafe.IntegrationTest;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.kafka.core.ConsumerFactory;
@@ -90,20 +93,29 @@ class OutboxTest extends IntegrationTest {
         assertThat(events(run)).isEqualTo(before);
     }
 
-    @Test
-    void unreadableMessageDoesNotBlockLaterEvents() throws Exception {
-        UUID run = startRun("approval", "\"x\"");
-        awaitStatus(run, "WAITING");
-        kafka.executeInTransaction(producer -> producer.send(RunEvent.TOPIC, run.toString(), "not json"));
+    @ParameterizedTest
+    @ValueSource(strings = {"not json", "null", "{}", "{\"version\":1}",
+            "{\"eventId\":\"0b6f5c1e-8a51-4f0e-9a55-2f1f6f0a7c11\",\"type\":\"a\\u0000b\",\"runId\":"
+                    + "\"0b6f5c1e-8a51-4f0e-9a55-2f1f6f0a7c11\",\"occurredAt\":\"2026-12-26T10:00:00Z\"}"})
+    void badMessageIsSetAsideWithoutLosingItsNeighbours(String bad) throws Exception {
+        UUID run = UUID.randomUUID();
+        List<String> batch = List.of(event(run, "first"), event(run, "second"), bad, event(run, "third"));
+        kafka.executeInTransaction(producer -> {
+            batch.forEach(message -> producer.send(RunEvent.TOPIC, run.toString(), message));
+            return null;
+        });
 
-        post("/v1/runs/" + run + "/cancel", "");
-
-        awaitEvents(run, List.of("RunStarted", "StepCompleted:before", "RunWaiting:manager-ok", "RunCancelled"));
-        try (Consumer<String, String> deadLetters = consumers.createConsumer("dead-letter-test", "")) {
+        awaitEvents(run, List.of("Test:first", "Test:second", "Test:third"));
+        jdbc.sql("DELETE FROM dashboard_event WHERE run_id = ?").param(run).update();
+        try (Consumer<String, String> deadLetters = consumers.createConsumer("dead-" + run, "")) {
             deadLetters.subscribe(List.of(RunEvent.DEAD_LETTER_TOPIC));
-            assertThat(KafkaTestUtils.getSingleRecord(deadLetters, RunEvent.DEAD_LETTER_TOPIC).value())
-                    .isEqualTo("not json");
+            assertThat(KafkaTestUtils.getRecords(deadLetters, Duration.ofSeconds(20)))
+                    .anyMatch(r -> run.toString().equals(r.key()) && bad.equals(r.value()));
         }
+    }
+
+    private String event(UUID run, String step) {
+        return json.writeValueAsString(new RunEvent(UUID.randomUUID(), "Test", 1, run, step, 1, Instant.now()));
     }
 
     @Test

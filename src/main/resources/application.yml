@@ -1,6 +1,7 @@
 spring:
   application.name: stepsafe
-  profiles.default: api,worker,publisher,dashboard
+  profiles.default: api,worker,publisher,dashboard,demo
+  task.scheduling.pool.size: 4
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/stepsafe}
     username: ${DB_USER:stepsafe}
@@ -24,6 +25,7 @@ management:
   endpoints.web.exposure.include: health,prometheus
   otlp.metrics.export.enabled: false
   tracing.sampling.probability: ${TRACE_SAMPLING:1.0}
+  observations.enable.tasks.scheduled.execution: false
 
 stepsafe:
   api-key: ${STEPSAFE_API_KEY:}
