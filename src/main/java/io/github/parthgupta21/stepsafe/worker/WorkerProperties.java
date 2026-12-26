@@ -9,4 +9,5 @@ record WorkerProperties(
         @DefaultValue("50") int threads,
         @DefaultValue("30s") Duration lease,
         @DefaultValue("500ms") Duration poll,
-        @DefaultValue("20s") Duration shutdownWait) {}
+        @DefaultValue("20s") Duration shutdownWait,
+        @DefaultValue("7d") Duration retention) {}

@@ -1,7 +1,12 @@
 package io.github.parthgupta21.stepsafe;
 
+import io.github.parthgupta21.stepsafe.engine.Decision;
+import io.github.parthgupta21.stepsafe.engine.NonRetryableException;
+import io.github.parthgupta21.stepsafe.engine.StepOptions;
 import io.github.parthgupta21.stepsafe.engine.Workflow;
 import io.github.parthgupta21.stepsafe.engine.WorkflowContext;
+import java.io.IOException;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
@@ -16,6 +21,9 @@ class TestWorkflows {
     static final Map<String, Integer> CALLS = new ConcurrentHashMap<>();
     static volatile boolean crash;
     static volatile boolean changed;
+    static volatile boolean outage;
+    private static final StepOptions FAST_RETRY =
+            new StepOptions(3, Duration.ofMillis(100), Duration.ofSeconds(1));
 
     record TestWorkflow(String name, BiFunction<WorkflowContext, String, String> body)
             implements Workflow<String, String> {
@@ -106,9 +114,57 @@ class TestWorkflows {
     }
 
     @Bean
+    Workflow<?, ?> failsTwice() {
+        return new TestWorkflow("fails-twice", (ctx, input) -> ctx.step("call", String.class, FAST_RETRY, key -> {
+            count(key);
+            if (CALLS.get(key) < 3) {
+                throw new IOException("service is down");
+            }
+            return key;
+        }));
+    }
+
+    @Bean
+    Workflow<?, ?> badStep() {
+        return new TestWorkflow("bad-step", (ctx, input) -> ctx.step("call", String.class, FAST_RETRY, key -> {
+            count(key);
+            return switch (input) {
+                case "huge" -> "x".repeat(300_000);
+                case "slow" -> {
+                    Thread.sleep(10_000);
+                    yield "late";
+                }
+                default -> throw new NonRetryableException("nul \0 and " + input);
+            };
+        }));
+    }
+
+    @Bean
+    Workflow<?, ?> sleeping() {
+        return new TestWorkflow("sleeping", (ctx, input) -> {
+            ctx.step("before", String.class, TestWorkflows::count);
+            ctx.sleep("nap", Duration.parse(input));
+            return ctx.step("after", String.class, TestWorkflows::count);
+        });
+    }
+
+    @Bean
+    Workflow<?, ?> approval() {
+        return new TestWorkflow("approval", (ctx, input) -> {
+            ctx.step("before", String.class, TestWorkflows::count);
+            Decision decision = ctx.waitForApproval("manager-ok");
+            return decision.approved() + ":" + decision.comment();
+        });
+    }
+
+    @Bean
     Workflow<?, ?> failing() {
-        return new TestWorkflow("failing", (ctx, input) -> ctx.step("call", String.class, key -> {
-            throw new java.io.IOException("service is down");
+        return new TestWorkflow("failing", (ctx, input) -> ctx.step("call", String.class, FAST_RETRY, key -> {
+            count(key);
+            if (outage) {
+                throw new IOException("service is down");
+            }
+            return key;
         }));
     }
 }

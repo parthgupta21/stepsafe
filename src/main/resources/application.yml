@@ -6,3 +6,6 @@ spring:
     username: ${DB_USER:stepsafe}
     password: ${DB_PASSWORD:stepsafe}
   mvc.problemdetails.enabled: true
+
+stepsafe:
+  api-key: ${STEPSAFE_API_KEY:}

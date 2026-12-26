@@ -25,10 +25,12 @@ class RunApiTest extends IntegrationTest {
         assertThat(started.status()).isEqualTo(201);
         UUID run = UUID.fromString(started.body().get("runId").asString());
 
+        awaitStatus(run, "WAITING");
+        assertThat(post("/v1/runs/" + run + "/approvals/manager-ok", "{\"approved\": true}").status()).isEqualTo(200);
         awaitStatus(run, "COMPLETED");
 
         Response view = get("/v1/runs/" + run);
-        assertThat(view.body().get("steps").findValuesAsString("name")).containsExactly("search", "summarize", "email");
+        assertThat(view.body().get("steps").findValuesAsString("name")).containsExactly("search", "summarize", "manager-ok", "email");
         assertThat(view.body().get("output").asString()).contains("buses", "a@example.com");
     }
 

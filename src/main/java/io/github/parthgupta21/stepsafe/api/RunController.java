@@ -1,8 +1,10 @@
 package io.github.parthgupta21.stepsafe.api;
 
+import io.github.parthgupta21.stepsafe.engine.Decision;
 import io.github.parthgupta21.stepsafe.engine.RunRepository;
 import io.github.parthgupta21.stepsafe.engine.Workflow;
 import io.github.parthgupta21.stepsafe.engine.WorkflowRegistry;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.context.annotation.Profile;
@@ -13,6 +15,8 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.core.JacksonException;
@@ -25,7 +29,13 @@ class RunController {
 
     private static final int MAX_KEY_LENGTH = 200;
 
+    private static final int PAGE_SIZE = 50;
+
+    enum Status { READY, RUNNING, WAITING, COMPLETED, FAILED, CANCELLED }
+
     record StartedRun(UUID runId, String status) {}
+
+    record ApprovalRequest(Boolean approved, String comment) {}
 
     private final WorkflowRegistry registry;
     private final RunRepository runs;
@@ -63,6 +73,42 @@ class RunController {
     @GetMapping("/v1/runs/{id}")
     RunView view(@PathVariable UUID id) {
         return queries.byId(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown run"));
+    }
+
+    @GetMapping("/v1/runs")
+    List<RunView.Summary> list(@RequestParam(required = false) Status status,
+            @RequestParam(required = false) UUID cursor) {
+        return queries.newest(status == null ? null : status.name(), cursor, PAGE_SIZE);
+    }
+
+    @PostMapping("/v1/runs/{id}/cancel")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    void cancel(@PathVariable UUID id) {
+        view(id);
+        requireAccepted(runs.cancel(id), "The run has already finished");
+    }
+
+    @PostMapping("/v1/runs/{id}/retry")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    void retry(@PathVariable UUID id) {
+        view(id);
+        requireAccepted(runs.retry(id), "Only a failed run can be retried");
+    }
+
+    @PostMapping("/v1/runs/{id}/approvals/{step}")
+    void decide(@PathVariable UUID id, @PathVariable String step, @RequestBody ApprovalRequest request) {
+        if (request.approved() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "'approved' must be true or false");
+        }
+        view(id);
+        requireAccepted(runs.decide(id, step, new Decision(request.approved(), request.comment())),
+                "The run is not waiting for this approval");
+    }
+
+    private void requireAccepted(boolean accepted, String reason) {
+        if (!accepted) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, reason);
+        }
     }
 
     private boolean create(UUID id, Workflow<?, ?> workflow, String key, JsonNode input) {

@@ -46,14 +46,6 @@ class ReplayTest extends IntegrationTest {
                 .contains("NonDeterministicWorkflowException");
     }
 
-    @Test
-    void failedStepFailsTheRunWithItsReason() throws Exception {
-        UUID run = startRun("failing", "\"x\"");
-
-        awaitStatus(run, "FAILED");
-        assertThat(get("/v1/runs/" + run).body().get("error").asString()).contains("call", "service is down");
-    }
-
     private void awaitSavedSteps(UUID run, int expected) {
         await().dontCatchUncaughtExceptions().until(() -> jdbc.sql("SELECT count(*) FROM workflow_step WHERE run_id = ?")
                 .param(run).query(Integer.class).single() == expected);

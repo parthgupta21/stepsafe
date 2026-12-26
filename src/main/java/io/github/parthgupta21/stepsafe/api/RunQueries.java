@@ -35,11 +35,11 @@ class RunQueries {
 
     Optional<RunView> byId(UUID id) {
         List<RunView.StepView> steps = jdbc.sql("""
-                SELECT position, name, completed_at FROM workflow_step WHERE run_id = :id ORDER BY position
+                SELECT position, name, status, attempts, error, completed_at
+                FROM workflow_step WHERE run_id = :id ORDER BY position
                 """)
                 .param("id", id)
-                .query((row, n) -> new RunView.StepView(row.getInt("position"), row.getString("name"),
-                        row.getTimestamp("completed_at").toInstant()))
+                .query(RunView.StepView.class)
                 .list();
         return jdbc.sql("SELECT * FROM workflow_run WHERE id = :id")
                 .param("id", id)
@@ -47,6 +47,21 @@ class RunQueries {
                         row.getString("status"), parse(row.getString("input")), parse(row.getString("output")),
                         row.getString("error"), row.getTimestamp("created_at").toInstant(), steps))
                 .optional();
+    }
+
+    List<RunView.Summary> newest(String status, UUID after, int limit) {
+        return jdbc.sql("""
+                SELECT id AS run_id, workflow_name AS workflow, status, created_at FROM workflow_run
+                WHERE (:status::text IS NULL OR status = :status)
+                  AND (:after::uuid IS NULL
+                       OR (created_at, id) < (SELECT created_at, id FROM workflow_run WHERE id = :after))
+                ORDER BY created_at DESC, id DESC LIMIT :limit
+                """)
+                .param("status", status)
+                .param("after", after)
+                .param("limit", limit)
+                .query(RunView.Summary.class)
+                .list();
     }
 
     private JsonNode parse(String value) {
