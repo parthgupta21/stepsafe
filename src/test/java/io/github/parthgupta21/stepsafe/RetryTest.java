@@ -50,6 +50,25 @@ class RetryTest extends IntegrationTest {
         assertThat(output).doesNotContain("planted-secret");
     }
 
+    @ParameterizedTest
+    @CsvSource({"error, 3, real reason", "nul, 1, NUL character", "unreadable, 1, cannot be read back as Runnable"})
+    void stepWithAnUnusableOutcomeKeepsItsReason(String kind, int attempts, String error) throws Exception {
+        UUID run = startRun("odd-results", json.writeValueAsString(kind));
+
+        awaitStatus(run, "FAILED");
+        assertThat(TestWorkflows.CALLS).containsEntry(run + ":call", attempts);
+        assertThat(get("/v1/runs/" + run).body().get("error").asString()).contains(error);
+        assertThat(firstStep(run).get("status").asString()).isEqualTo("FAILED");
+    }
+
+    @Test
+    void stepNameThatCannotBeUsedInAUrlFailsTheRun() throws Exception {
+        UUID run = startRun("odd-results", "\"bad-name\"");
+
+        awaitStatus(run, "FAILED");
+        assertThat(get("/v1/runs/" + run).body().get("error").asString()).contains("Step names", "legal/ok");
+    }
+
     private JsonNode firstStep(UUID run) throws Exception {
         return get("/v1/runs/" + run).body().get("steps").get(0);
     }

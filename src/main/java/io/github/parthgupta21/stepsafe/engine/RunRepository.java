@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -188,7 +189,7 @@ public class RunRepository {
         }
     }
 
-    void saveFailedAttempt(Run run, int position, String name, int attempt, Exception e, Duration retryDelay) {
+    void saveFailedAttempt(Run run, int position, String name, int attempt, Throwable e, Duration retryDelay) {
         boolean retry = retryDelay != null;
         whileOwned(run, () -> {
             writeStep(run, position, name, retry ? "RETRYING" : "FAILED", attempt, null, describe(e));
@@ -221,7 +222,7 @@ public class RunRepository {
         whileOwned(run, () -> moveTo(run, "COMPLETED", Duration.ZERO, output.toString(), null));
     }
 
-    void fail(Run run, Exception e) {
+    void fail(Run run, Throwable e) {
         whileOwned(run, () -> moveTo(run, "FAILED", Duration.ZERO, null, describe(e)));
     }
 
@@ -293,12 +294,15 @@ public class RunRepository {
         }));
     }
 
-    public int deleteFinishedBefore(Duration age) {
+    public int deleteFinishedBefore(Duration age, int limit) {
         return jdbc.sql("""
-                DELETE FROM workflow_run
-                WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED')
-                  AND updated_at < now() - :age * interval '1 millisecond'
+                DELETE FROM workflow_run WHERE id IN (
+                    SELECT id FROM workflow_run
+                    WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+                      AND updated_at < now() - :age * interval '1 millisecond'
+                    LIMIT :limit FOR UPDATE SKIP LOCKED)
                 """)
+                .param("limit", limit)
                 .param("age", age.toMillis())
                 .update();
     }
@@ -356,7 +360,7 @@ public class RunRepository {
         return newStatus;
     }
 
-    private String describe(Exception e) {
+    private String describe(Throwable e) {
         String text = e.toString().replace("\0", "");
         return text.substring(0, Math.min(text.length(), MAX_ERROR_LENGTH));
     }
@@ -376,6 +380,8 @@ public class RunRepository {
                     throw new StopRun("Database is unavailable");
                 }
                 LockSupport.parkNanos(Duration.ofMillis(500).toNanos());
+            } catch (DataAccessException e) {
+                throw new EngineFailure("Could not save the run: " + e.getClass().getSimpleName());
             }
         }
     }

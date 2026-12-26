@@ -65,6 +65,15 @@ class RunApiTest extends IntegrationTest {
     }
 
     @Test
+    void onlyRealNulCharactersAndHugeInputsAreRejected() throws Exception {
+        String topic = "{\"topic\": \"%s\", \"email\": \"a@example.com\"}";
+        assertThat(start("research-report", UUID.randomUUID().toString(), topic.formatted("a \\\\u0000 b")).status())
+                .isEqualTo(201);
+        assertThat(start("research-report", UUID.randomUUID().toString(), topic.formatted("x".repeat(300_000))).status())
+                .isEqualTo(400);
+    }
+
+    @Test
     void badKeysAndPathsAreRejected() throws Exception {
         assertThat(post("/v1/workflows/research-report/runs", INPUT).status()).isEqualTo(400);
         assertThat(start("research-report", "  ", INPUT).status()).isEqualTo(400);

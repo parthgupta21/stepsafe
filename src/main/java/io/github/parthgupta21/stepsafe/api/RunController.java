@@ -1,12 +1,14 @@
 package io.github.parthgupta21.stepsafe.api;
 
 import io.github.parthgupta21.stepsafe.engine.Decision;
+import io.github.parthgupta21.stepsafe.engine.NonRetryableException;
 import io.github.parthgupta21.stepsafe.engine.RunRepository;
+import io.github.parthgupta21.stepsafe.engine.StorableJson;
 import io.github.parthgupta21.stepsafe.engine.Workflow;
 import io.github.parthgupta21.stepsafe.engine.WorkflowRegistry;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -57,13 +59,21 @@ class RunController {
         if (key.isBlank() || key.length() > MAX_KEY_LENGTH) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency-Key must have 1 to 200 characters");
         }
+        requireStorable("Input", input);
+        Optional<RunQueries.Existing> existing = queries.byIdempotencyKey(name, key, input);
+        if (existing.isPresent()) {
+            return sameRun(existing.get());
+        }
         requireValidInput(workflow, input);
 
         UUID id = UUID.randomUUID();
-        if (create(id, workflow, key, input)) {
+        if (runs.create(id, workflow, key, input)) {
             return ResponseEntity.status(HttpStatus.CREATED).body(new StartedRun(id, "READY"));
         }
-        RunQueries.Existing existing = queries.byIdempotencyKey(name, key, input);
+        return sameRun(queries.byIdempotencyKey(name, key, input).orElseThrow());
+    }
+
+    private ResponseEntity<StartedRun> sameRun(RunQueries.Existing existing) {
         if (!existing.sameInput()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency-Key was used with a different input");
         }
@@ -78,6 +88,9 @@ class RunController {
     @GetMapping("/v1/runs")
     List<RunView.Summary> list(@RequestParam(required = false) Status status,
             @RequestParam(required = false) UUID cursor) {
+        if (cursor != null && queries.byId(cursor).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown cursor");
+        }
         return queries.newest(status == null ? null : status.name(), cursor, PAGE_SIZE);
     }
 
@@ -100,8 +113,10 @@ class RunController {
         if (request.approved() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "'approved' must be true or false");
         }
+        Decision decision = new Decision(request.approved(), request.comment());
+        requireStorable("Decision", json.valueToTree(decision));
         view(id);
-        requireAccepted(runs.decide(id, step, new Decision(request.approved(), request.comment())),
+        requireAccepted(runs.decide(id, step, decision),
                 "The run is not waiting for this approval");
     }
 
@@ -111,11 +126,11 @@ class RunController {
         }
     }
 
-    private boolean create(UUID id, Workflow<?, ?> workflow, String key, JsonNode input) {
+    private void requireStorable(String what, JsonNode value) {
         try {
-            return runs.create(id, workflow, key, input);
-        } catch (DataIntegrityViolationException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Input has characters that cannot be stored");
+            StorableJson.check(what, value);
+        } catch (NonRetryableException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
     }
 

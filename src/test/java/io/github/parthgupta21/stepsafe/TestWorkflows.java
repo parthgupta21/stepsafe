@@ -6,6 +6,7 @@ import io.github.parthgupta21.stepsafe.engine.StepOptions;
 import io.github.parthgupta21.stepsafe.engine.Workflow;
 import io.github.parthgupta21.stepsafe.engine.WorkflowContext;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -137,6 +138,43 @@ class TestWorkflows {
                 default -> throw new NonRetryableException("nul \0 and " + input);
             };
         }));
+    }
+
+    @Bean
+    Workflow<?, ?> oddResults() {
+        return new TestWorkflow("odd-results", (ctx, input) -> switch (input) {
+            case "error" -> ctx.step("call", String.class, FAST_RETRY, key -> {
+                count(key);
+                throw new AssertionError("real reason");
+            });
+            case "nul" -> ctx.step("call", String.class, FAST_RETRY, key -> count(key) + "\0");
+            case "unreadable" -> ctx.step("call", Runnable.class, FAST_RETRY, key -> {
+                count(key);
+                return () -> { };
+            }).toString();
+            case "bad-name" -> ctx.step("legal/ok", String.class, TestWorkflows::count);
+            default -> {
+                BigDecimal amount = ctx.step("call", BigDecimal.class, key -> new BigDecimal(input));
+                String before = amount.toPlainString();
+                ctx.sleep("nap", Duration.ofMillis(100));
+                yield before;
+            }
+        });
+    }
+
+    @Bean
+    Workflow<?, ?> swallowsExceptions() {
+        return new TestWorkflow("swallows-exceptions", (ctx, input) -> {
+            try {
+                ctx.step(changed ? "new-name" : "old-name", String.class, TestWorkflows::count);
+            } catch (Exception ignored) {
+                count("swallowed");
+            }
+            if (crash) {
+                throw new Error("simulated crash");
+            }
+            return ctx.step("later", String.class, TestWorkflows::count);
+        });
     }
 
     @Bean

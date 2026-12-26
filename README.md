@@ -85,6 +85,12 @@ The dashboard is at http://localhost:8080.
 
 A step runs again if the program dies after the step's work but before its result is saved. Each step gets an idempotency key, so the called service can ignore the repeat.
 
-A step result can be up to 256 KB. Finished runs are deleted after 7 days.
+A step that ignores interruption keeps running after its timeout, so its retry can overlap with it. The called service must handle two calls with the same key at the same time, not only one after the other.
+
+Inputs, step results and outputs can be up to 256 KB each. They must be JSON that reads back as the same type.
+
+Finished runs are deleted after 7 days. Their `Idempotency-Key` is then free, so the same start request would create a new run.
+
+To change the API key, set a new `STEPSAFE_API_KEY` and restart. The old key stops working. Any valid key can approve, cancel or retry any run, and the run does not record which key was used.
 
 Leases use the database clock. If that clock jumps, a run can be picked up early or late. The token still protects the saved data.

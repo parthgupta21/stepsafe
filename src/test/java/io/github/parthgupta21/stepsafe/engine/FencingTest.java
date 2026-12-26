@@ -102,6 +102,21 @@ class FencingTest extends IntegrationTest {
         assertThat(status(run)).isEqualTo("FAILED");
     }
 
+    @Test
+    void cleanupDeletesOnlyOldFinishedRuns() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            startRun("twenty-steps", "\"x\"");
+            runs.complete(claimOne("worker"), StringNode.valueOf("done"));
+        }
+        UUID unfinished = startRun("twenty-steps", "\"x\"");
+
+        assertThat(runs.deleteFinishedBefore(Duration.ofDays(1), 2)).isZero();
+        jdbc.sql("UPDATE workflow_run SET updated_at = now() - interval '2 days'").update();
+        assertThat(runs.deleteFinishedBefore(Duration.ofDays(1), 2)).isEqualTo(2);
+        assertThat(runs.deleteFinishedBefore(Duration.ofDays(1), 2)).isEqualTo(1);
+        assertThat(status(unfinished)).isEqualTo("READY");
+    }
+
     private Set<String> claimWithTwentyWorkers() throws Exception {
         try (ExecutorService pool = Executors.newFixedThreadPool(20)) {
             Set<String> claims = new HashSet<>();

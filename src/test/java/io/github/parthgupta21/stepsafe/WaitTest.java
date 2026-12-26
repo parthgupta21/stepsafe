@@ -73,6 +73,10 @@ class WaitTest extends IntegrationTest {
         assertThat(decide(run, "no-such-step", true).status()).isEqualTo(409);
         assertThat(decide(UUID.randomUUID(), "manager-ok", true).status()).isEqualTo(404);
         assertThat(post("/v1/runs/" + run + "/approvals/manager-ok", "{}").status()).isEqualTo(400);
+        assertThat(post("/v1/runs/" + run + "/approvals/manager-ok",
+                "{\"approved\": true, \"comment\": \"a\\u0000b\"}").status()).isEqualTo(400);
+        assertThat(post("/v1/runs/" + run + "/approvals/manager-ok",
+                "{\"approved\": true, \"comment\": \"" + "x".repeat(300_000) + "\"}").status()).isEqualTo(400);
         assertThat(status(run)).isEqualTo("WAITING");
     }
 
