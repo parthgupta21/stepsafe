@@ -137,6 +137,7 @@ Port 8081 serves `/actuator/health` and `/actuator/prometheus` without an API ke
 
 - `mvn test` needs Java 21, Maven and Docker. It starts real PostgreSQL and Kafka, and kills real worker processes.
 - `python proof/load.py --check` measures speed. `python proof/chaos.py` kills workers and stops Kafka and PostgreSQL, then checks every run.
+- `python proof/flood.py` attacks the API with requests that try to exhaust its memory.
 - `deploy/k8s.yml` runs it on Kubernetes. Create a secret named `stepsafe` with `db-password` and `api-key` first. The [Proof workflow](.github/workflows/proof.yml) shows the full setup.
 
 ## Known limits
@@ -144,7 +145,7 @@ Port 8081 serves `/actuator/health` and `/actuator/prometheus` without an API ke
 - **A step can run twice.** If a worker dies after the outside call but before saving, the step runs again with the same key. No engine can prevent this alone, so the called service must use the key.
 - **Two calls can overlap.** A step that ignores interruption keeps running after its timeout, while its retry starts.
 - **Clock jumps.** Leases use the database clock. If it jumps, a run can change owner early or late. The token still protects the saved data.
-- **Sizes.** Inputs, step results and outputs can be up to 256 KB each. The design assumes fewer than 1,000 steps per run.
+- **Sizes.** Inputs, step results and outputs can be up to 256 KB each, and a request up to 512 KB. The design assumes fewer than 1,000 steps per run.
 - **Cleanup.** Finished runs are deleted after 7 days, which also frees their `Idempotency-Key`.
 - **Access.** Any valid key can control any run, and the run does not record which key was used. Setting a new `STEPSAFE_API_KEY` and restarting revokes the old one.
 - **Single database and broker.** The Compose and Kubernetes files are for demos. They have no replication or backups.

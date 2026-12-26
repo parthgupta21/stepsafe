@@ -7,13 +7,16 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Set;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @Component
 @Profile({"api", "dashboard"})
+@Order(ApiKeyFilter.ORDER)
 class ApiKeyFilter extends OncePerRequestFilter {
 
+    static final int ORDER = 0;
     private static final Set<String> PUBLIC_PAGES = Set.of("/", "/index.html");
 
     private final ApiKeys keys;

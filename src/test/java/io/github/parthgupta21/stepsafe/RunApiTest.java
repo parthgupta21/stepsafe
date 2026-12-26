@@ -2,6 +2,8 @@ package io.github.parthgupta21.stepsafe;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.ByteArrayInputStream;
+import java.net.http.HttpRequest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -71,6 +73,23 @@ class RunApiTest extends IntegrationTest {
                 .isEqualTo(201);
         assertThat(start("research-report", UUID.randomUUID().toString(), topic.formatted("x".repeat(300_000))).status())
                 .isEqualTo(400);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void largeBodyIsRefusedBeforeItIsParsed(boolean lengthDeclared) throws Exception {
+        byte[] tooLarge = ("{\"topic\": [" + "1,".repeat(300_000)).getBytes();
+        HttpRequest.BodyPublisher body = lengthDeclared
+                ? HttpRequest.BodyPublishers.ofByteArray(tooLarge)
+                : HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(tooLarge));
+
+        assertThat(sendLarge(body, API_KEY)).isEqualTo(413);
+        assertThat(sendLarge(body, "wrong")).isEqualTo(401);
+    }
+
+    private int sendLarge(HttpRequest.BodyPublisher body, String key) throws Exception {
+        return send(request("/v1/workflows/research-report/runs").header("X-API-Key", key)
+                .header("Content-Type", "application/json").header("Idempotency-Key", "large").POST(body)).status();
     }
 
     @Test
