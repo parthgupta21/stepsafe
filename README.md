@@ -1,17 +1,92 @@
 # StepSafe
 
-A Java engine for long jobs. It saves the result of every step, so a job that crashes continues from the last saved step instead of starting again.
+A Java engine for long jobs. It saves the result of every step in PostgreSQL. If a server dies in the middle of a job, another one continues from the last saved step instead of starting again.
 
-## Status
+This matters most for AI agents. They run for minutes, make many paid calls, and are expensive to restart.
 
-Phase 4: many workers share the runs, take over from dead workers, retry failed steps, and can wait for days. Every change is sent to Kafka and shown on a dashboard. Load tests and long crash tests come next.
+## See it recover from a crash
 
-## How a crash is handled
+You need Docker, and Python 3 for the demo script.
+
+```
+docker compose up -d --build
+python proof/demo.py
+```
+
+```
+Step 1 (search) is saved. Step 2 (AI summary) is running.
+Killed worker d9f45ed86333 in the middle of step 2. Its lease ends within 30 seconds.
+Another worker took over after 29 seconds.
+Step 2 is saved. The run is waiting for the manager.
+Approved and completed: Sent 'Report from 10 links about electric buses in Delhi' to reader@example.com
+
+  search     called 1 time(s): saved before the crash, so not called again
+  summarize  called 2 time(s): interrupted, so called again with the same key
+  email      called 1 time(s): sent once
+```
+
+The AI, search and email services are fakes that count their calls. Dashboard: http://localhost:8080 (API key `local-development-key-0123456789abc`). Grafana: http://localhost:3000.
+
+## Results
+
+Measured on 26 December 2026 on GitHub's shared runners (2 CPUs, 8 GB for the whole system) with the [Proof workflow](.github/workflows/proof.yml).
+
+**30-minute crash test.** 4 workers, 5 new runs per second, 10 steps per run.
+
+| What was broken | Count |
+|---|---|
+| Workers killed | 135 |
+| Workers frozen past their lease | 54 |
+| Kafka outage of 5 minutes | 1 |
+| PostgreSQL crash | 1 |
+
+| Checked across 8,714 runs and 87,140 steps | Count |
+|---|---|
+| Lost or unfinished runs | 0 |
+| Missing or wrong step results | 0 |
+| Steps saved twice | 0 |
+| Runs with lost or reordered events | 0 |
+| Outside calls repeated, always with the same key | 124 |
+
+Another worker took over a run 126 times. From the last saved step to the takeover, the median was 29.7 seconds and the longest 40.0.
+
+An earlier run of this test failed: one step sent its "completed" event twice. The likely cause is PostgreSQL crashing after a save but before replying, a case a separate test reproduced. The numbers above are from after the fix.
+
+**Load test.** Empty steps, 20 per run, so this measures the engine alone.
+
+| Asked for | Done | Pickup, 99% within | Time |
+|---|---|---|---|
+| 500 steps/s | 504 steps/s | 347 ms | 10 minutes |
+| 1,000 steps/s | 1,001 steps/s | 268 ms | 2 minutes |
+| 1,500 steps/s | 1,291 steps/s | 23 s, falling behind | 2 minutes |
+
+An earlier run on another shared machine kept up with 1,500 steps/s, so treat the upper limit as rough.
+
+## How it works
+
+```mermaid
+flowchart LR
+  Client -->|1. start a run| API
+  API -->|2. save as READY| DB[(PostgreSQL)]
+  W[Workers] -->|3. claim, renew lease| DB
+  W -->|4. call, with idempotency key| S[AI, search, email]
+  W -->|5. save step and event| DB
+  DB -->|6. unsent events| P[Publisher]
+  P -->|7. in order per run| K[[Kafka]]
+  K --> D[Dashboard]
+```
 
 1. A worker claims a run and owns it for 30 seconds. It renews this lease every 10 seconds.
 2. If the worker dies, the lease ends and another worker claims the run.
 3. The new worker runs the workflow code from the top. Saved steps return their stored result and do not run again.
-4. Each claim raises the run's token. PostgreSQL rejects a save that carries an old token, so a worker that wakes up late cannot overwrite the new owner.
+4. Each claim raises the run's token. PostgreSQL rejects a save that carries an old token, so a worker that was only frozen cannot overwrite the new owner.
+
+| Decision | Why | Cost |
+|---|---|---|
+| Replay the code instead of saving memory | Workflows are plain Java, and only results need storing | Code between steps must behave the same every time |
+| PostgreSQL is the job queue | One transaction covers the run, the step and the event | One database limits the speed |
+| Lease and token, not a lease alone | A paused worker cannot know that its lease has ended | One extra row lock per save |
+| Events go through an outbox table | A crash cannot lose an event or send one for unsaved work | Events can arrive late or twice |
 
 ## Writing a workflow
 
@@ -33,7 +108,7 @@ public String run(WorkflowContext ctx, Input input) {
 - Pass `key` to any service that changes something. It stays the same when the step is retried.
 - Raise `version()` when you change the order of steps, and keep the old version until its runs finish.
 
-A failed step is tried 5 times by default, with growing delays. Throw `NonRetryableException` when trying again cannot help. `ctx.sleep` and `ctx.waitForApproval` do not hold a thread.
+A failed step is tried 5 times by default, with growing delays. Throw `NonRetryableException` when trying again cannot help. `ctx.sleep` and `ctx.waitForApproval` do not hold a thread, so a run can wait for days.
 
 ## API
 
@@ -48,49 +123,32 @@ Every call needs an `X-API-Key` header.
 | `POST /v1/runs/{id}/cancel` | Stop at the next step |
 | `POST /v1/runs/{id}/retry` | Continue a failed run |
 
-## Events
-
-Every change to a run is saved in an outbox table in the same transaction, then sent to the Kafka topic `stepsafe.run-events`. Events of one run stay in order. If Kafka is down, runs continue and the events wait.
-
-An event can arrive twice, so consumers must ignore an `eventId` they have already seen. The dashboard does this, and moves a message it cannot read to `stepsafe.run-events.dlq` after 3 attempts. Events never contain step results.
-
-## Monitoring
-
-Port 8081 serves `/actuator/health` and `/actuator/prometheus`. Do not publish this port, because it needs no API key. Useful metrics: `stepsafe_steps_seconds`, `stepsafe_pickup_delay_seconds`, `stepsafe_recoveries_total`, `stepsafe_rejected_writes_total` and `stepsafe_outbox_unsent`.
-
-Each run has one trace, even when several workers process it.
-
-## Run it
-
-You need Java 21, Maven and Docker.
-
 ```
-docker run -d --name stepsafe-db -p 5432:5432 -e POSTGRES_USER=stepsafe -e POSTGRES_PASSWORD=stepsafe -e POSTGRES_DB=stepsafe postgres:16
-docker run -d --name stepsafe-kafka -p 9092:9092 apache/kafka:4.1.0
-STEPSAFE_API_KEY=local-development-key-0123456789abc mvn spring-boot:run
+curl -X POST localhost:8080/v1/workflows/research-report/runs -H "X-API-Key: local-development-key-0123456789abc" -H "Content-Type: application/json" -H "Idempotency-Key: first" -d "{\"topic\": \"electric buses\", \"email\": \"reader@example.com\"}"
 ```
 
-```
-curl -X POST localhost:8080/v1/workflows/research-report/runs -H "Content-Type: application/json" -H "X-API-Key: local-development-key-0123456789abc" -H "Idempotency-Key: first" -d "{\"topic\": \"electric buses\", \"email\": \"reader@example.com\"}"
-curl -H "X-API-Key: local-development-key-0123456789abc" localhost:8080/v1/runs/RUN_ID
-```
+## Events and monitoring
 
-The dashboard is at http://localhost:8080.
+Every change to a run goes to the Kafka topic `stepsafe.run-events`, in order for each run. If Kafka is down, runs continue and the events wait. Consumers must ignore an `eventId` they have already seen. Events never contain step results. The dashboard moves a message it cannot read to `stepsafe.run-events.dlq`.
 
-## Test it
+Port 8081 serves `/actuator/health` and `/actuator/prometheus` without an API key, so do not publish it. Each run has one trace, even when several workers process it.
 
-`mvn test` starts its own PostgreSQL and Kafka in Docker.
+## Tests
+
+- `mvn test` needs Java 21, Maven and Docker. It starts real PostgreSQL and Kafka, and kills real worker processes.
+- `python proof/load.py --check` measures speed. `python proof/chaos.py` kills workers and stops Kafka and PostgreSQL, then checks every run.
+- `deploy/k8s.yml` runs it on Kubernetes. Create a secret named `stepsafe` with `db-password` and `api-key` first. The [Proof workflow](.github/workflows/proof.yml) shows the full setup.
 
 ## Known limits
 
-A step runs again if the program dies after the step's work but before its result is saved. Each step gets an idempotency key, so the called service can ignore the repeat.
+- **A step can run twice.** If a worker dies after the outside call but before saving, the step runs again with the same key. No engine can prevent this alone, so the called service must use the key.
+- **Two calls can overlap.** A step that ignores interruption keeps running after its timeout, while its retry starts.
+- **Clock jumps.** Leases use the database clock. If it jumps, a run can change owner early or late. The token still protects the saved data.
+- **Sizes.** Inputs, step results and outputs can be up to 256 KB each. The design assumes fewer than 1,000 steps per run.
+- **Cleanup.** Finished runs are deleted after 7 days, which also frees their `Idempotency-Key`.
+- **Access.** Any valid key can control any run, and the run does not record which key was used. Setting a new `STEPSAFE_API_KEY` and restarting revokes the old one.
+- **Single database and broker.** The Compose and Kubernetes files are for demos. They have no replication or backups.
 
-A step that ignores interruption keeps running after its timeout, so its retry can overlap with it. The called service must handle two calls with the same key at the same time, not only one after the other.
+## Why not Temporal?
 
-Inputs, step results and outputs can be up to 256 KB each. They must be JSON that reads back as the same type.
-
-Finished runs are deleted after 7 days. Their `Idempotency-Key` is then free, so the same start request would create a new run.
-
-To change the API key, set a new `STEPSAFE_API_KEY` and restart. The old key stops working. Any valid key can approve, cancel or retry any run, and the run does not record which key was used.
-
-Leases use the database clock. If that clock jumps, a run can be picked up early or late. The token still protects the saved data.
+For production, use [Temporal](https://temporal.io) or [DBOS](https://www.dbos.dev). They are mature and do far more. I built StepSafe to learn how durable execution works, and to test that it holds up when things break.
