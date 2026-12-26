@@ -12,7 +12,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
 @Component
-@Profile("api")
+@Profile({"api", "dashboard"})
 class ApiKeys implements ApplicationRunner {
 
     private static final int MIN_LENGTH = 32;

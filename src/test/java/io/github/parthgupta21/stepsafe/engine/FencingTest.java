@@ -23,7 +23,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import tools.jackson.databind.node.StringNode;
 
-@ActiveProfiles("api")
+@ActiveProfiles(profiles = "api", inheritProfiles = false)
 @TestPropertySource(properties = "spring.datasource.hikari.maximum-pool-size=20")
 class FencingTest extends IntegrationTest {
 

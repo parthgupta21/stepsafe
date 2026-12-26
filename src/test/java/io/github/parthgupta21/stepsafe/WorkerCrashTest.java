@@ -19,7 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.test.context.ActiveProfiles;
 
-@ActiveProfiles("api")
+@ActiveProfiles(profiles = "api", inheritProfiles = false)
 class WorkerCrashTest extends IntegrationTest {
 
     private static final Duration LEASE = Duration.ofSeconds(3);
@@ -104,7 +104,7 @@ class WorkerCrashTest extends IntegrationTest {
         List<String> command = new ArrayList<>(List.of(
                 Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-cp", System.getProperty("java.class.path"), StepSafeApplication.class.getName(),
-                "--spring.profiles.active=worker", "--server.port=0",
+                "--spring.profiles.active=worker", "--server.port=0", "--management.server.port=0",
                 "--spring.main.sources=" + TestWorkflows.class.getName(),
                 "--stepsafe.worker.lease=" + LEASE.toMillis() + "ms"));
         command.addAll(List.of(extraArguments));

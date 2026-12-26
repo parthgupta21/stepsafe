@@ -4,7 +4,7 @@ A Java engine for long jobs. It saves the result of every step, so a job that cr
 
 ## Status
 
-Phase 3: many workers share the runs, take over from dead workers, retry failed steps, and can wait for days. Kafka events and monitoring come next.
+Phase 4: many workers share the runs, take over from dead workers, retry failed steps, and can wait for days. Every change is sent to Kafka and shown on a dashboard. Load tests and long crash tests come next.
 
 ## How a crash is handled
 
@@ -48,12 +48,25 @@ Every call needs an `X-API-Key` header.
 | `POST /v1/runs/{id}/cancel` | Stop at the next step |
 | `POST /v1/runs/{id}/retry` | Continue a failed run |
 
+## Events
+
+Every change to a run is saved in an outbox table in the same transaction, then sent to the Kafka topic `stepsafe.run-events`. Events of one run stay in order. If Kafka is down, runs continue and the events wait.
+
+An event can arrive twice, so consumers must ignore an `eventId` they have already seen. The dashboard does this, and moves a message it cannot read to `stepsafe.run-events.dlq` after 3 attempts. Events never contain step results.
+
+## Monitoring
+
+Port 8081 serves `/actuator/health` and `/actuator/prometheus`. Do not publish this port, because it needs no API key. Useful metrics: `stepsafe_steps_seconds`, `stepsafe_pickup_delay_seconds`, `stepsafe_recoveries_total`, `stepsafe_rejected_writes_total` and `stepsafe_outbox_unsent`.
+
+Each run has one trace, even when several workers process it.
+
 ## Run it
 
 You need Java 21, Maven and Docker.
 
 ```
 docker run -d --name stepsafe-db -p 5432:5432 -e POSTGRES_USER=stepsafe -e POSTGRES_PASSWORD=stepsafe -e POSTGRES_DB=stepsafe postgres:16
+docker run -d --name stepsafe-kafka -p 9092:9092 apache/kafka:4.1.0
 STEPSAFE_API_KEY=local-development-key-0123456789abc mvn spring-boot:run
 ```
 
@@ -62,9 +75,11 @@ curl -X POST localhost:8080/v1/workflows/research-report/runs -H "Content-Type: 
 curl -H "X-API-Key: local-development-key-0123456789abc" localhost:8080/v1/runs/RUN_ID
 ```
 
+The dashboard is at http://localhost:8080.
+
 ## Test it
 
-`mvn test` starts its own PostgreSQL in Docker.
+`mvn test` starts its own PostgreSQL and Kafka in Docker.
 
 ## Known limits
 
