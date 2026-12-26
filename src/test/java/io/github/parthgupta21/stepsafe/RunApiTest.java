@@ -1,0 +1,73 @@
+package io.github.parthgupta21.stepsafe;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+class RunApiTest extends IntegrationTest {
+
+    private static final String INPUT = "{\"topic\": \"buses\", \"email\": \"a@example.com\"}";
+
+    @Test
+    void startedRunCompletesAndShowsItsSteps() throws Exception {
+        Response started = start("research-report", UUID.randomUUID().toString(), INPUT);
+        assertThat(started.status()).isEqualTo(201);
+        UUID run = UUID.fromString(started.body().get("runId").asString());
+
+        awaitStatus(run, "COMPLETED");
+
+        Response view = get("/v1/runs/" + run);
+        assertThat(view.body().get("steps").findValuesAsString("name")).containsExactly("search", "summarize", "email");
+        assertThat(view.body().get("output").asString()).contains("buses", "a@example.com");
+    }
+
+    @Test
+    void hundredIdenticalStartsCreateOneRun() throws Exception {
+        String key = UUID.randomUUID().toString();
+        Callable<Response> request = () -> start("research-report", key, INPUT);
+        try (ExecutorService pool = Executors.newFixedThreadPool(20)) {
+            List<Response> responses = new java.util.ArrayList<>();
+            for (Future<Response> f : pool.invokeAll(IntStream.range(0, 100).mapToObj(i -> request).toList())) {
+                responses.add(f.get());
+            }
+            assertThat(responses.stream().map(r -> r.body().get("runId").asString()).distinct()).hasSize(1);
+            assertThat(responses.stream().collect(Collectors.groupingBy(Response::status, Collectors.counting())))
+                    .containsEntry(201, 1L).containsEntry(200, 99L);
+        }
+    }
+
+    @Test
+    void sameKeyWithDifferentInputIsRejected() throws Exception {
+        String key = UUID.randomUUID().toString();
+        start("research-report", key, INPUT);
+
+        assertThat(start("research-report", key, INPUT.replace("buses", "trains")).status()).isEqualTo(409);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "[]", "{}", "{\"topic\": \"x\"}", "not json", "",
+            "{\"topic\": \"nul \\u0000 byte\", \"email\": \"a@example.com\"}"})
+    void badInputIsRejected(String input) throws Exception {
+        assertThat(start("research-report", UUID.randomUUID().toString(), input).status()).isEqualTo(400);
+    }
+
+    @Test
+    void badKeysAndPathsAreRejected() throws Exception {
+        assertThat(post("/v1/workflows/research-report/runs", INPUT).status()).isEqualTo(400);
+        assertThat(start("research-report", "  ", INPUT).status()).isEqualTo(400);
+        assertThat(start("research-report", "k".repeat(201), INPUT).status()).isEqualTo(400);
+        assertThat(start("no-such-workflow", "k", INPUT).status()).isEqualTo(404);
+        assertThat(get("/v1/runs/" + UUID.randomUUID()).status()).isEqualTo(404);
+        assertThat(get("/v1/runs/not-a-uuid").status()).isEqualTo(400);
+    }
+}
