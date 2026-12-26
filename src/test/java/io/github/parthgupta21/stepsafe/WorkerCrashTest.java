@@ -77,6 +77,28 @@ class WorkerCrashTest extends IntegrationTest {
         assertThat(effects(run, "two")).isEqualTo(1);
     }
 
+    @Test
+    void waitsSurviveLosingEveryWorker() throws Exception {
+        Process only = startWorker();
+        UUID sleeping = startRun("sleeping", "\"PT5S\"");
+        UUID approval = startRun("approval", "\"x\"");
+        awaitStatus(approval, "WAITING");
+        await().until(() -> savedStep(sleeping, "nap"));
+        only.destroyForcibly().waitFor();
+
+        assertThat(post("/v1/runs/" + approval + "/approvals/manager-ok", "{\"approved\": true}").status()).isEqualTo(200);
+        assertThat(status(approval)).isEqualTo("READY");
+        startWorker();
+
+        awaitStatus(approval, "COMPLETED");
+        awaitStatus(sleeping, "COMPLETED");
+    }
+
+    private boolean savedStep(UUID run, String step) {
+        return jdbc.sql("SELECT count(*) FROM workflow_step WHERE run_id = ? AND name = ?")
+                .param(run).param(step).query(Integer.class).single() == 1;
+    }
+
     private Process startWorker(String... extraArguments) throws Exception {
         File log = Files.createTempFile(logs, "worker", ".log").toFile();
         List<String> command = new ArrayList<>(List.of(

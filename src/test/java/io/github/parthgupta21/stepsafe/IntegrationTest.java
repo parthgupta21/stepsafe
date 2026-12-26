@@ -20,9 +20,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT,
-        properties = {"stepsafe.worker.lease=2s", "stepsafe.worker.poll=100ms"})
+        properties = {"stepsafe.worker.lease=2s", "stepsafe.worker.poll=100ms",
+                "stepsafe.api-key=" + IntegrationTest.API_KEY})
 @Import(TestWorkflows.class)
 public abstract class IntegrationTest {
+
+    static final String API_KEY = "test-key-with-at-least-32-characters";
 
     protected record Response(int status, JsonNode body) {}
 
@@ -40,11 +43,12 @@ public abstract class IntegrationTest {
     @LocalServerPort int port;
 
     protected Response get(String path) throws Exception {
-        return send(request(path).GET());
+        return send(request(path).header("X-API-Key", API_KEY).GET());
     }
 
     protected Response post(String path, String body, String... headers) throws Exception {
-        HttpRequest.Builder request = request(path).header("Content-Type", "application/json")
+        HttpRequest.Builder request = request(path).header("X-API-Key", API_KEY)
+                .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         return send(headers.length == 0 ? request : request.headers(headers));
     }
@@ -65,12 +69,13 @@ public abstract class IntegrationTest {
         await().dontCatchUncaughtExceptions().atMost(Duration.ofSeconds(20)).until(() -> status(runId), expected::equals);
     }
 
-    private HttpRequest.Builder request(String path) {
+    HttpRequest.Builder request(String path) {
         return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
     }
 
-    private Response send(HttpRequest.Builder request) throws Exception {
+    Response send(HttpRequest.Builder request) throws Exception {
         HttpResponse<String> response = HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
-        return new Response(response.statusCode(), json.readTree(response.body()));
+        return new Response(response.statusCode(),
+                response.body().isEmpty() ? null : json.readTree(response.body()));
     }
 }

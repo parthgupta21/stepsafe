@@ -136,6 +136,6 @@ class FencingTest extends IntegrationTest {
     }
 
     private SavedStep step(String result) {
-        return new SavedStep(0, "step-1", StringNode.valueOf(result));
+        return new SavedStep(0, "step-1", true, 1, StringNode.valueOf(result));
     }
 }

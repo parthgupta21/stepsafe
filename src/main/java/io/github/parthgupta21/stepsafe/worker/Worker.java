@@ -54,6 +54,7 @@ class Worker implements SmartLifecycle {
         running = true;
         repeat(poller, properties.poll(), this::claimRuns);
         repeat(leaseRenewer, properties.lease().dividedBy(3), this::renewLeases);
+        repeat(poller, Duration.ofHours(1), () -> runs.deleteFinishedBefore(properties.retention()));
     }
 
     @Override

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -21,6 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class RunRepository {
 
     private static final int MAX_RECOVERIES = 5;
+    private static final int MAX_ERROR_LENGTH = 1000;
     private static final Duration DATABASE_RETRY = Duration.ofSeconds(20);
 
     private final JdbcClient jdbc;
@@ -48,7 +50,7 @@ public class RunRepository {
     }
 
     public List<Run> claim(String worker, Duration lease, int limit, WorkflowRegistry registry) {
-        failRunsThatKeepCrashing();
+        closeRunsThatMustNotContinue();
         List<Run> claimed = new ArrayList<>(claim(worker, lease, limit, registry, """
                 status = 'RUNNING' AND lease_until < now()""", "lease_until", 1));
         if (claimed.size() < limit) {
@@ -83,11 +85,14 @@ public class RunRepository {
                 .list();
     }
 
-    private void failRunsThatKeepCrashing() {
+    private void closeRunsThatMustNotContinue() {
         jdbc.sql("""
                 UPDATE workflow_run
-                SET status = 'FAILED', error = 'Workers crashed repeatedly without saving a step', updated_at = now()
-                WHERE status = 'RUNNING' AND lease_until < now() AND recovery_count >= :max
+                SET status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE 'FAILED' END,
+                    error = CASE WHEN cancel_requested THEN NULL
+                                 ELSE 'Workers crashed repeatedly without saving a step' END,
+                    updated_at = now()
+                WHERE status = 'RUNNING' AND lease_until < now() AND (cancel_requested OR recovery_count >= :max)
                 """)
                 .param("max", MAX_RECOVERIES)
                 .update();
@@ -106,7 +111,9 @@ public class RunRepository {
 
     public void release(UUID runId, long leaseToken) {
         jdbc.sql("""
-                UPDATE workflow_run SET status = 'READY', ready_at = now(), updated_at = now()
+                UPDATE workflow_run
+                SET status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE 'READY' END,
+                    ready_at = now(), updated_at = now()
                 WHERE id = :id AND lease_token = :token AND status = 'RUNNING'
                 """)
                 .param("id", runId)
@@ -118,60 +125,181 @@ public class RunRepository {
         return jdbc.sql("SELECT * FROM workflow_step WHERE run_id = :id ORDER BY position")
                 .param("id", runId)
                 .query((row, n) -> new SavedStep(
-                        row.getInt("position"), row.getString("name"), json.readTree(row.getString("result"))))
+                        row.getInt("position"),
+                        row.getString("name"),
+                        row.getString("status").equals("COMPLETED"),
+                        row.getInt("attempts"),
+                        row.getString("result") == null ? null : json.readTree(row.getString("result"))))
                 .list();
     }
 
     void saveStep(Run run, SavedStep step) {
-        whileOwned(run, () -> {
-            jdbc.sql("""
-                    INSERT INTO workflow_step (run_id, position, name, result)
-                    VALUES (:run, :position, :name, :result::jsonb)
-                    ON CONFLICT (run_id, position) DO NOTHING
+        String status = whileOwned(run, () -> {
+            writeStep(run, step.position(), step.name(), "COMPLETED", step.attempts(), step.result().toString(), null);
+            return jdbc.sql("""
+                    UPDATE workflow_run
+                    SET recovery_count = 0, updated_at = now(),
+                        status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE status END
+                    WHERE id = :id RETURNING status
                     """)
-                    .param("run", run.id())
-                    .param("position", step.position())
-                    .param("name", step.name())
-                    .param("result", step.result().toString())
-                    .update();
-            jdbc.sql("UPDATE workflow_run SET recovery_count = 0, updated_at = now() WHERE id = :id")
                     .param("id", run.id())
-                    .update();
+                    .query(String.class)
+                    .single();
+        });
+        if (status.equals("CANCELLED")) {
+            throw new StopRun("Cancelled");
+        }
+    }
+
+    void saveFailedAttempt(Run run, int position, String name, int attempt, Exception e, Duration retryDelay) {
+        boolean retry = retryDelay != null;
+        whileOwned(run, () -> {
+            writeStep(run, position, name, retry ? "RETRYING" : "FAILED", attempt, null, describe(e));
+            return retry
+                    ? moveTo(run, "READY", retryDelay, null, null)
+                    : moveTo(run, "FAILED", Duration.ZERO, null, "Step '" + name + "' failed: " + describe(e));
+        });
+    }
+
+    void sleep(Run run, int position, String name, Duration duration) {
+        whileOwned(run, () -> {
+            writeStep(run, position, name, "WAITING", 0, null, null);
+            return moveTo(run, "READY", duration, null, null);
+        });
+    }
+
+    void waitForApproval(Run run, int position, String name) {
+        whileOwned(run, () -> {
+            writeStep(run, position, name, "WAITING", 0, null, null);
+            return moveTo(run, "WAITING", Duration.ZERO, null, null);
         });
     }
 
     void complete(Run run, JsonNode output) {
-        finish(run, "COMPLETED", output.toString(), null);
+        whileOwned(run, () -> moveTo(run, "COMPLETED", Duration.ZERO, output.toString(), null));
     }
 
     void fail(Run run, Exception e) {
-        finish(run, "FAILED", null, e.toString());
+        whileOwned(run, () -> moveTo(run, "FAILED", Duration.ZERO, null, describe(e)));
     }
 
-    private void finish(Run run, String status, String output, String error) {
-        whileOwned(run, () -> jdbc.sql("""
+    public boolean cancel(UUID runId) {
+        return jdbc.sql("""
                 UPDATE workflow_run
-                SET status = :status, output = :output::jsonb, error = :error, updated_at = now()
+                SET cancel_requested = true, updated_at = now(),
+                    status = CASE WHEN status = 'RUNNING' THEN status ELSE 'CANCELLED' END
+                WHERE id = :id AND status IN ('READY', 'RUNNING', 'WAITING')
+                """)
+                .param("id", runId)
+                .update() == 1;
+    }
+
+    public boolean retry(UUID runId) {
+        return Boolean.TRUE.equals(transaction.execute(status -> {
+            boolean wasFailed = jdbc.sql("""
+                    UPDATE workflow_run
+                    SET status = 'READY', ready_at = now(), error = NULL, recovery_count = 0, updated_at = now()
+                    WHERE id = :id AND status = 'FAILED'
+                    """)
+                    .param("id", runId)
+                    .update() == 1;
+            jdbc.sql("""
+                    UPDATE workflow_step SET status = 'RETRYING', attempts = 0
+                    WHERE run_id = :id AND status = 'FAILED'
+                    """)
+                    .param("id", runId)
+                    .update();
+            return wasFailed;
+        }));
+    }
+
+    public boolean decide(UUID runId, String step, Decision decision) {
+        return Boolean.TRUE.equals(transaction.execute(status -> {
+            boolean waiting = jdbc.sql("""
+                    UPDATE workflow_run r SET status = 'READY', ready_at = now(), updated_at = now()
+                    WHERE id = :id AND status = 'WAITING' AND EXISTS (
+                        SELECT 1 FROM workflow_step
+                        WHERE run_id = r.id AND name = :step AND status = 'WAITING')
+                    """)
+                    .param("id", runId)
+                    .param("step", step)
+                    .update() == 1;
+            if (waiting) {
+                jdbc.sql("""
+                        UPDATE workflow_step
+                        SET status = 'COMPLETED', attempts = 1, result = :decision::jsonb, completed_at = now()
+                        WHERE run_id = :id AND name = :step
+                        """)
+                        .param("decision", json.writeValueAsString(decision))
+                        .param("id", runId)
+                        .param("step", step)
+                        .update();
+            }
+            return waiting;
+        }));
+    }
+
+    public int deleteFinishedBefore(Duration age) {
+        return jdbc.sql("""
+                DELETE FROM workflow_run
+                WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+                  AND updated_at < now() - :age * interval '1 millisecond'
+                """)
+                .param("age", age.toMillis())
+                .update();
+    }
+
+    private void writeStep(Run run, int position, String name, String status, int attempts, String result,
+            String error) {
+        jdbc.sql("""
+                INSERT INTO workflow_step (run_id, position, name, status, attempts, result, error, completed_at)
+                VALUES (:run, :position, :name, :status, :attempts, :result::jsonb, :error,
+                        CASE WHEN :status = 'COMPLETED' THEN now() END)
+                ON CONFLICT (run_id, position) DO UPDATE
+                SET status = excluded.status, attempts = excluded.attempts, result = excluded.result,
+                    error = excluded.error, completed_at = excluded.completed_at
+                """)
+                .param("run", run.id())
+                .param("position", position)
+                .param("name", name)
+                .param("status", status)
+                .param("attempts", attempts)
+                .param("result", result)
+                .param("error", error)
+                .update();
+    }
+
+    private boolean moveTo(Run run, String status, Duration delay, String output, String error) {
+        return jdbc.sql("""
+                UPDATE workflow_run
+                SET status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE :status END,
+                    ready_at = now() + :delay * interval '1 millisecond',
+                    output = :output::jsonb, error = :error, updated_at = now()
                 WHERE id = :id
                 """)
                 .param("status", status)
+                .param("delay", delay.toMillis())
                 .param("output", output)
                 .param("error", error)
                 .param("id", run.id())
-                .update());
+                .update() == 1;
+    }
+
+    private String describe(Exception e) {
+        String text = e.toString().replace("\0", "");
+        return text.substring(0, Math.min(text.length(), MAX_ERROR_LENGTH));
     }
 
     // The row lock and token check must share the transaction with the change. Checked separately,
     // another worker could take the run over between the check and the write.
-    private void whileOwned(Run run, Runnable change) {
+    private <T> T whileOwned(Run run, Supplier<T> change) {
         long deadline = System.nanoTime() + DATABASE_RETRY.toNanos();
         while (true) {
             try {
-                transaction.executeWithoutResult(status -> {
+                return transaction.execute(status -> {
                     lockIfOwned(run);
-                    change.run();
+                    return change.get();
                 });
-                return;
             } catch (TransientDataAccessException | DataAccessResourceFailureException | TransactionException e) {
                 if (System.nanoTime() > deadline) {
                     throw new StopRun("Database is unavailable");
