@@ -24,16 +24,26 @@ public class RunExecutor {
         execute(run, registry.get(run.workflowName(), run.workflowVersion()));
     }
 
-    private <I> void execute(Run run, Workflow<I, ?> workflow) {
+    private void fail(Run run, Exception e) {
         try {
-            WorkflowContext ctx = new WorkflowContext(run, runs, json);
+            runs.fail(run, e);
+            log.warn("Run {} failed: {}", run.id(), e.getClass().getSimpleName());
+        } catch (StopRun stop) {
+            log.info("Stopped working on run {}: {}", run.id(), stop.getMessage());
+        }
+    }
+
+    private <I> void execute(Run run, Workflow<I, ?> workflow) {
+        WorkflowContext ctx = new WorkflowContext(run, runs, json);
+        try {
             Object output = workflow.run(ctx, json.treeToValue(run.input(), workflow.inputType()));
             ctx.requireAllSavedStepsUsed();
             runs.complete(run, json.valueToTree(output));
             log.info("Run {} completed", run.id());
+        } catch (StopRun stop) {
+            log.info("Stopped working on run {}: {}", run.id(), stop.getMessage());
         } catch (Exception e) {
-            runs.fail(run, e);
-            log.warn("Run {} failed: {}", run.id(), e.getClass().getSimpleName());
+            fail(run, e);
         }
     }
 }

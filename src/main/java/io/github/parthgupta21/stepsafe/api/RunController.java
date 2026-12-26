@@ -5,6 +5,7 @@ import io.github.parthgupta21.stepsafe.engine.Workflow;
 import io.github.parthgupta21.stepsafe.engine.WorkflowRegistry;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @RestController
+@Profile("api")
 class RunController {
 
     private static final int MAX_KEY_LENGTH = 200;

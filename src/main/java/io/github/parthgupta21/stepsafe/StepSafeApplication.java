@@ -3,10 +3,10 @@ package io.github.parthgupta21.stepsafe;
 import java.util.TimeZone;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 
 @SpringBootApplication
-@EnableScheduling
+@ConfigurationPropertiesScan
 public class StepSafeApplication {
 
     // PostgreSQL rejects the old zone names that Windows gives Java, such as Asia/Calcutta.
