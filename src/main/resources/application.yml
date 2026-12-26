@@ -1,0 +1,7 @@
+spring:
+  application.name: stepsafe
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/stepsafe}
+    username: ${DB_USER:stepsafe}
+    password: ${DB_PASSWORD:stepsafe}
+  mvc.problemdetails.enabled: true
