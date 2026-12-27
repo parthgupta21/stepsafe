@@ -18,6 +18,8 @@ spring:
       auto-offset-reset: earliest
       isolation-level: read_committed
   mvc.problemdetails.enabled: true
+  # This filter reads whole form bodies into memory before the API key is checked. The API takes only JSON.
+  mvc.formcontent.filter.enabled: false
   jackson.deserialization.use-big-decimal-for-floats: true
 
 # Bounds how many requests can hold a body in memory at once.
