@@ -4,6 +4,7 @@ x-app: &app
   build: .
   image: stepsafe
   restart: unless-stopped
+  stop_grace_period: 40s
   environment: &env
     DB_URL: jdbc:postgresql://postgres:5432/stepsafe
     KAFKA_SERVERS: kafka:9092
