@@ -35,20 +35,20 @@ Measured on 27 December 2026 on GitHub's shared runners (2 CPUs, 8 GB for the wh
 
 | What was broken | Count |
 |---|---|
-| Workers killed | 103 |
-| Workers frozen past their lease | 61 |
+| Workers killed | 137 |
+| Workers frozen past their lease | 54 |
 | Kafka outage of 5 minutes | 1 |
 | PostgreSQL crash | 1 |
 
-| Checked across 8,800 runs and 88,000 steps | Count |
+| Checked across 8,592 runs and 85,920 steps | Count |
 |---|---|
 | Lost or unfinished runs | 0 |
 | Missing or wrong step results | 0 |
 | Steps saved twice | 0 |
 | Runs with lost or reordered events | 0 |
-| Outside calls repeated, always with the same key | 109 |
+| Outside calls repeated, always with the same key | 123 |
 
-Another worker took over a run 110 times. From the last saved step to the takeover, the median was 29.7 seconds and the longest 30.3. An earlier run had one of 40.0.
+Another worker took over a run 125 times. From the last saved step to the takeover, the median was 29.7 seconds and the longest 30.4. An earlier run had one of 40.0.
 
 An earlier run of this test failed: one step sent its "completed" event twice. The likely cause is PostgreSQL crashing after a save but before replying, a case a separate test reproduced. The bug is fixed, and the numbers above are from a later version.
 
@@ -56,9 +56,9 @@ An earlier run of this test failed: one step sent its "completed" event twice. T
 
 | Asked for | Done | Pickup, 99% within | Time |
 |---|---|---|---|
-| 500 steps/s | 500 steps/s | 343 ms | 10 minutes |
-| 1,000 steps/s | 1,002 steps/s | 215 ms | 2 minutes |
-| 1,500 steps/s | 1,362 steps/s | 23 s, falling behind | 2 minutes |
+| 500 steps/s | 500 steps/s | 349 ms | 10 minutes |
+| 1,000 steps/s | 994 steps/s | 1.3 s | 2 minutes |
+| 1,500 steps/s | 1,227 steps/s | 30 s, falling behind | 2 minutes |
 
 Shared machines differ a lot. In runs of earlier versions, one kept up with 1,500 steps/s, and a slower one managed only about 750 when asked for 1,000. New Java processes are also slow at first: on some machines runs waited up to 30 seconds to be picked up during the first minutes of load. The load test now warms the system up first and reports that time separately.
 
