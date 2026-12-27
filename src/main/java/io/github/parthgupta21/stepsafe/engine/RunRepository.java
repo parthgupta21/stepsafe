@@ -25,6 +25,9 @@ public class RunRepository {
     private static final int MAX_RECOVERIES = 5;
     private static final int MAX_ERROR_LENGTH = 1000;
     private static final Duration DATABASE_RETRY = Duration.ofSeconds(20);
+    /** Shorter than a lease. A healthy save never pauses this long, because it makes no outside calls. */
+    private static final Duration MAX_FREEZE = Duration.ofSeconds(10);
+    private static final String FROZEN_TOO_LONG = "25P03";
 
     private final JdbcClient jdbc;
     private final TransactionOperations transaction;
@@ -108,16 +111,21 @@ public class RunRepository {
                 .list();
     }
 
+    // Skips locked rows, because every claim runs this first and one frozen worker would stop them all.
     private void closeRunsThatMustNotContinue() {
         jdbc.sql("""
-                WITH closed AS (
-                UPDATE workflow_run
+                WITH picked AS MATERIALIZED (
+                    SELECT id FROM workflow_run
+                    WHERE status = 'RUNNING' AND lease_until < now() AND (cancel_requested OR recovery_count >= :max)
+                    FOR UPDATE SKIP LOCKED
+                ), closed AS (
+                UPDATE workflow_run r
                 SET status = CASE WHEN cancel_requested THEN 'CANCELLED' ELSE 'FAILED' END,
                     error = CASE WHEN cancel_requested THEN NULL
                                  ELSE 'Workers crashed repeatedly without saving a step' END,
                     updated_at = now()
-                WHERE status = 'RUNNING' AND lease_until < now() AND (cancel_requested OR recovery_count >= :max)
-                RETURNING id, status
+                FROM picked WHERE r.id = picked.id
+                RETURNING r.id, r.status
                 )
                 INSERT INTO outbox_event (run_id, type)
                 SELECT id, CASE status WHEN 'CANCELLED' THEN 'RunCancelled' ELSE 'RunFailed' END FROM closed
@@ -298,11 +306,13 @@ public class RunRepository {
 
     public int deleteFinishedBefore(Duration age, int limit) {
         return jdbc.sql("""
-                DELETE FROM workflow_run WHERE id IN (
+                WITH old AS MATERIALIZED (
                     SELECT id FROM workflow_run
                     WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED')
                       AND updated_at < now() - :age * interval '1 millisecond'
-                    LIMIT :limit FOR UPDATE SKIP LOCKED)
+                    LIMIT :limit FOR UPDATE SKIP LOCKED
+                )
+                DELETE FROM workflow_run WHERE id IN (SELECT id FROM old)
                 """)
                 .param("limit", limit)
                 .param("age", age.toMillis())
@@ -378,26 +388,35 @@ public class RunRepository {
                     lockIfOwned(run);
                     return change.get();
                 });
-            } catch (TransientDataAccessException | DataAccessResourceFailureException | TransactionException e) {
+            } catch (DataAccessException | TransactionException e) {
+                if (e instanceof DataAccessException failure && !mayWorkLater(failure)) {
+                    throw new EngineFailure("Could not save the run: " + e.getClass().getSimpleName());
+                }
                 if (System.nanoTime() > deadline) {
                     throw new StopRun("Database is unavailable");
                 }
                 LockSupport.parkNanos(Duration.ofMillis(500).toNanos());
-            } catch (DataAccessException e) {
-                throw new EngineFailure("Could not save the run: " + e.getClass().getSimpleName());
             }
         }
     }
 
+    private static boolean mayWorkLater(DataAccessException e) {
+        return e instanceof TransientDataAccessException || e instanceof DataAccessResourceFailureException
+                || e.getRootCause() instanceof SQLException sql && FROZEN_TOO_LONG.equals(sql.getSQLState());
+    }
+
+    // The idle limit ends the transaction of a worker that freezes here. Otherwise it would keep the row lock,
+    // and no other worker could take the run over.
     private void lockIfOwned(Run run) {
         jdbc.sql("""
-                SELECT 1 FROM workflow_run
+                SELECT set_config('idle_in_transaction_session_timeout', :freeze, true) FROM workflow_run
                 WHERE id = :id AND lease_token = :token AND status = 'RUNNING'
                 FOR UPDATE
                 """)
                 .param("id", run.id())
                 .param("token", run.leaseToken())
-                .query(Integer.class)
+                .param("freeze", String.valueOf(MAX_FREEZE.toMillis()))
+                .query(String.class)
                 .optional()
                 .orElseThrow(() -> {
                     metrics.rejectedWrite();

@@ -14,7 +14,7 @@ python proof/demo.py
 ```
 
 ```
-Step 1 (search) is saved. Step 2 (AI summary) is running.
+Step 1 (search) is saved. Step 2 (AI summary) was running.
 Killed worker d9f45ed86333 in the middle of step 2. Its lease ends within 30 seconds.
 Another worker took over after 29 seconds.
 Step 2 is saved. The run is waiting for the manager.
@@ -29,38 +29,38 @@ The AI, search and email services are fakes that count their calls. Dashboard: h
 
 ## Results
 
-Measured on 26 December 2026 on GitHub's shared runners (2 CPUs, 8 GB for the whole system) with the [Proof workflow](.github/workflows/proof.yml).
+Measured on 27 December 2026 on GitHub's shared runners (2 CPUs, 8 GB for the whole system) with the [Proof workflow](.github/workflows/proof.yml).
 
 **30-minute crash test.** 4 workers, 5 new runs per second, 10 steps per run.
 
 | What was broken | Count |
 |---|---|
-| Workers killed | 135 |
-| Workers frozen past their lease | 54 |
+| Workers killed | 103 |
+| Workers frozen past their lease | 61 |
 | Kafka outage of 5 minutes | 1 |
 | PostgreSQL crash | 1 |
 
-| Checked across 8,714 runs and 87,140 steps | Count |
+| Checked across 8,800 runs and 88,000 steps | Count |
 |---|---|
 | Lost or unfinished runs | 0 |
 | Missing or wrong step results | 0 |
 | Steps saved twice | 0 |
 | Runs with lost or reordered events | 0 |
-| Outside calls repeated, always with the same key | 124 |
+| Outside calls repeated, always with the same key | 109 |
 
-Another worker took over a run 126 times. From the last saved step to the takeover, the median was 29.7 seconds and the longest 40.0.
+Another worker took over a run 110 times. From the last saved step to the takeover, the median was 29.7 seconds and the longest 30.3. An earlier run had one of 40.0.
 
-An earlier run of this test failed: one step sent its "completed" event twice. The likely cause is PostgreSQL crashing after a save but before replying, a case a separate test reproduced. The numbers above are from after the fix.
+An earlier run of this test failed: one step sent its "completed" event twice. The likely cause is PostgreSQL crashing after a save but before replying, a case a separate test reproduced. The bug is fixed, and the numbers above are from a later version.
 
-**Load test.** Empty steps, 20 per run, so this measures the engine alone.
+**Load test.** Empty steps, 20 per run, so this measures the engine alone. Measured after a warm-up.
 
 | Asked for | Done | Pickup, 99% within | Time |
 |---|---|---|---|
-| 500 steps/s | 504 steps/s | 347 ms | 10 minutes |
-| 1,000 steps/s | 1,001 steps/s | 268 ms | 2 minutes |
-| 1,500 steps/s | 1,291 steps/s | 23 s, falling behind | 2 minutes |
+| 500 steps/s | 500 steps/s | 343 ms | 10 minutes |
+| 1,000 steps/s | 1,002 steps/s | 215 ms | 2 minutes |
+| 1,500 steps/s | 1,362 steps/s | 23 s, falling behind | 2 minutes |
 
-An earlier run on another shared machine kept up with 1,500 steps/s, so treat the upper limit as rough.
+Shared machines differ a lot. One kept up with 1,500 steps/s, and a slower one managed only about 750 when asked for 1,000. New Java processes are also slow at first: on some machines runs waited up to 30 seconds to be picked up during the first minutes of load. The load test now warms the system up first and reports that time separately.
 
 ## How it works
 
@@ -145,6 +145,9 @@ Port 8081 serves `/actuator/health` and `/actuator/prometheus` without an API ke
 - **A step can run twice.** If a worker dies after the outside call but before saving, the step runs again with the same key. No engine can prevent this alone, so the called service must use the key.
 - **Two calls can overlap.** A step that ignores interruption keeps running after its timeout, while its retry starts.
 - **Clock jumps.** Leases use the database clock. If it jumps, a run can change owner early or late. The token still protects the saved data.
+- **Endless workflow code.** Code that loops forever outside a step keeps renewing its lease, so no other worker takes the run over. Only steps have a timeout.
+- **Shared crashes.** A run is failed when its worker crashes again after 5 takeovers in a row without a saved step, to stop a run that kills its workers. Other runs on the same worker are counted too, so a healthy run with one very long step can fail with it. `POST /v1/runs/{id}/retry` continues it.
+- **Connections.** Each process uses up to 10 database connections, and PostgreSQL allows 100. Raise PostgreSQL's limit before running more than 9 processes.
 - **Sizes.** Inputs, step results and outputs can be up to 256 KB each, and a request up to 512 KB. The design assumes fewer than 1,000 steps per run.
 - **Cleanup.** Finished runs are deleted after 7 days, which also frees their `Idempotency-Key`.
 - **Access.** Any valid key can control any run, and the run does not record which key was used. Setting a new `STEPSAFE_API_KEY` and restarting revokes the old one.
