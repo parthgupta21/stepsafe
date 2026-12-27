@@ -60,7 +60,7 @@ An earlier run of this test failed: one step sent its "completed" event twice. T
 | 1,000 steps/s | 1,002 steps/s | 215 ms | 2 minutes |
 | 1,500 steps/s | 1,362 steps/s | 23 s, falling behind | 2 minutes |
 
-Shared machines differ a lot. One kept up with 1,500 steps/s, and a slower one managed only about 750 when asked for 1,000. New Java processes are also slow at first: on some machines runs waited up to 30 seconds to be picked up during the first minutes of load. The load test now warms the system up first and reports that time separately.
+Shared machines differ a lot. In runs of earlier versions, one kept up with 1,500 steps/s, and a slower one managed only about 750 when asked for 1,000. New Java processes are also slow at first: on some machines runs waited up to 30 seconds to be picked up during the first minutes of load. The load test now warms the system up first and reports that time separately.
 
 ## How it works
 

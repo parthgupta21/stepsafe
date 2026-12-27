@@ -8,10 +8,10 @@ from common import API_KEY, call, containers, docker, wait_for_api
 HEADERS = {"X-API-Key": API_KEY, "Content-Type": "application/json", "Idempotency-Key": "flood"}
 
 
-def send(body):
+def send(body, method="POST", path="/v1/workflows/load/runs", headers=HEADERS):
     connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=60)
     try:
-        connection.request("POST", "/v1/workflows/load/runs", body, HEADERS)
+        connection.request(method, path, body, headers)
         return connection.getresponse().status
     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
         return "cut"
@@ -38,6 +38,12 @@ for name, empty_objects, requests, expected in CASES:
         answers = Counter(pool.map(send, [body] * requests))
     print(f"{requests} requests of {name}: {dict(answers)}")
     failed |= not set(answers) <= expected
+
+form = b"a=" + b"x" * 50_000_000
+with ThreadPoolExecutor(6) as pool:
+    answers = Counter(pool.map(lambda _: send(form, "PUT", "/v1/runs", {"Content-Type": "application/x-www-form-urlencoded"}), range(6)))
+print(f"6 form requests of 50 MB without an API key: {dict(answers)}")
+failed |= not set(answers) <= {401, "cut"}
 
 call("GET", "/v1/runs")
 if api_process() != process:

@@ -3,6 +3,7 @@ package io.github.parthgupta21.stepsafe;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.ByteArrayInputStream;
+import java.net.Socket;
 import java.net.http.HttpRequest;
 import java.util.ArrayList;
 import java.util.List;
@@ -90,6 +91,19 @@ class RunApiTest extends IntegrationTest {
     private int sendLarge(HttpRequest.BodyPublisher body, String key) throws Exception {
         return send(request("/v1/workflows/research-report/runs").header("X-API-Key", key)
                 .header("Content-Type", "application/json").header("Idempotency-Key", "large").POST(body)).status();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH", "DELETE"})
+    void missingKeyIsRefusedWithoutReadingTheBody(String method) throws Exception {
+        try (Socket socket = new Socket("localhost", port)) {
+            socket.setSoTimeout(5000);
+            // The body is announced but never sent, so an answer proves that nothing waited for it.
+            socket.getOutputStream().write((method + " /v1/runs HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50000000\r\n"
+                    + "Content-Type: application/x-www-form-urlencoded\r\n\r\n").getBytes());
+
+            assertThat(new String(socket.getInputStream().readNBytes(12))).isEqualTo("HTTP/1.1 401");
+        }
     }
 
     @Test
