@@ -25,7 +25,7 @@ Approved and completed: Sent 'Report from 10 links about electric buses in Delhi
   email      called 1 time(s): sent once
 ```
 
-The AI, search and email services are fakes that count their calls. Dashboard: http://localhost:8080 (API key `local-development-key-0123456789abc`). Grafana: http://localhost:3000.
+The AI, search and email services are fakes that count their calls. Dashboard: http://localhost:8080 (API key `local-development-key-0123456789abc`). Grafana: http://localhost:3000 (first login `admin` / `admin`).
 
 ## Results
 
